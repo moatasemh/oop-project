@@ -8,6 +8,7 @@ from services.ai_service import AIService
 from services.anti_cheat_service import AntiCheatService
 from services.attendance_service import AttendanceService
 from services.auth_service import AuthService
+from services.challenge_service import ChallengeService
 from services.course_service import CourseService
 from services.demo_seeder import DemoSeeder
 from services.github_client import GitHubClient
@@ -15,6 +16,8 @@ from services.insights_service import InsightsService
 from services.job_store import JobStore
 from services.realtime_hub import RealtimeHub
 from services.repo_comparison_service import RepoComparisonService
+from services.session_pulse import SessionPulse
+from services.student_presence import StudentPresenceService
 from services.write_queue import WriteQueue
 from settings import DEMO_ROSTER_CSV, UPLOADS_DIR, Settings
 from strategies.anti_cheat.device_collusion import DeviceCollusionStrategy
@@ -24,7 +27,7 @@ from strategies.anti_cheat.network_colocation import ClientNetwork, NetworkCoLoc
 from strategies.anti_cheat.presence_engagement import PresenceEngagementStrategy
 from strategies.anti_cheat.rolling_qr import RollingQRStrategy
 from strategies.export_strategy import ExcelExportStrategy, MoodleCsvExportStrategy
-from strategies.security_strategy import HmacJwtSigner, Pbkdf2PasswordHasher
+from strategies.security_strategy import HmacJwtSigner, HmacStudentPassSigner, Pbkdf2PasswordHasher
 from strategies.similarity_strategy import TokenShingleSimilarity
 from strategies.suspicion_strategy import SmartRatioSuspicionStrategy
 from strategies.vision_strategy import GeminiVisionStrategy, MockHeadcountStrategy
@@ -76,6 +79,7 @@ class SystemFactory:
         """הרכבת המערכת מעל כל מימוש של IDataRepository."""
         hub = RealtimeHub()
         writes = WriteQueue(repo)
+        passes = HmacStudentPassSigner(settings.jwt_secret)
         anti_cheat = cls.build_anti_cheat(writes, hub, settings.jwt_secret, settings.trusted_proxies, clock)
         auth = AuthService(repo, hasher or Pbkdf2PasswordHasher(), HmacJwtSigner(settings.jwt_secret))
         courses = CourseService(repo)
@@ -96,6 +100,7 @@ class SystemFactory:
             device_secret=settings.jwt_secret,
             uploads_dir=uploads_dir,
         )
+        challenges = ChallengeService(attendance, anti_cheat, writes, hub)
         if settings.seed_demo:
             DemoSeeder(auth, courses, DEMO_ROSTER_CSV).seed_if_empty()
 
@@ -111,4 +116,9 @@ class SystemFactory:
             insights_service=InsightsService(repo, AIService()),
             realtime_hub=hub,
             job_store=JobStore(),
+            anti_cheat_service=anti_cheat,
+            challenge_service=challenges,
+            presence_service=StudentPresenceService(attendance, anti_cheat, challenges, passes, hub),
+            session_pulse=SessionPulse(attendance, anti_cheat, hub),
+            student_passes=passes,
         )

@@ -2,17 +2,25 @@ import asyncio
 import os
 import re
 import threading
+from contextlib import contextmanager
 
+from interfaces.security import IStudentPassSigner
 from models.domain import ClassSession, Course, Lecturer
 from models.exceptions import ResourceNotFoundError, ValidationError
+from services.anti_cheat_service import AntiCheatService
 from services.attendance_service import AttendanceService
 from services.auth_service import AuthService
+from services.challenge_service import ChallengeService
 from services.course_service import CourseService
 from services.csv_utils import decode_csv
 from services.insights_service import InsightsService
 from services.job_store import JobStore
 from services.realtime_hub import RealtimeHub
 from services.repo_comparison_service import RepoComparisonService
+from services.session_pulse import SessionPulse
+from services.student_presence import StudentPresenceService
+
+AUDIT_PUBLISH_TIMEOUT_S = 10
 
 
 class SmartClassFacade:
@@ -33,6 +41,11 @@ class SmartClassFacade:
         insights_service: InsightsService,
         realtime_hub: RealtimeHub,
         job_store: JobStore,
+        anti_cheat_service: AntiCheatService,
+        challenge_service: ChallengeService,
+        presence_service: StudentPresenceService,
+        session_pulse: SessionPulse,
+        student_passes: IStudentPassSigner,
     ):
         self._auth = auth_service
         self._courses = course_service
@@ -41,6 +54,11 @@ class SmartClassFacade:
         self._insights = insights_service
         self._hub = realtime_hub
         self._jobs = job_store
+        self._anti_cheat = anti_cheat_service
+        self._challenges = challenge_service
+        self._presence = presence_service
+        self._pulse = session_pulse
+        self._passes = student_passes
 
     @classmethod
     def configure(cls, **services) -> "SmartClassFacade":
@@ -50,6 +68,8 @@ class SmartClassFacade:
 
     async def shutdown(self) -> None:
         """נקרא בכיבוי השרת: שומר את כל הרישומים שעדיין ממתינים לכתיבה."""
+        await self._pulse.shutdown()
+        await self._challenges.shutdown()
         await self._attendance.shutdown()
         self._jobs.shutdown()
 
@@ -138,9 +158,17 @@ class SmartClassFacade:
     async def start_audit(self, lecturer_id: str, session_id: str, image: bytes, mime_type: str) -> dict:
         await asyncio.to_thread(self._attendance.save_photo, session_id, image)
         live = await self._attendance.live(session_id)
-        return self._start_job(
-            lecturer_id, lambda: self._attendance.audit_headcount(live, image, mime_type).to_dict()
-        )
+        loop = asyncio.get_running_loop()
+
+        def count_and_alert() -> dict:
+            result = self._attendance.audit_headcount(live, image, mime_type).to_dict()
+            # המשימה רצה בתהליכון, אבל מצב השיעור משתנה רק ב-event loop
+            asyncio.run_coroutine_threadsafe(
+                self._attendance.headcount_changed(session_id), loop
+            ).result(AUDIT_PUBLISH_TIMEOUT_S)
+            return result
+
+        return self._start_job(lecturer_id, count_and_alert)
 
     async def get_public_session(self, session_id: str = "", course_id: str = "") -> dict | None:
         if not (session_id or course_id):
@@ -150,13 +178,43 @@ class SmartClassFacade:
     async def get_student_names(self, session_id: str, class_code: str) -> list[str]:
         return await self._attendance.student_names(session_id, class_code)
 
-    async def check_in(self, session_id: str, class_code: str, **student) -> dict:
-        is_new, record = await self._attendance.check_in(session_id, class_code, **student)
+    async def scan_qr(self, session_id: str, class_code: str, rolling_token: str, device: str) -> dict:
+        return {"scan_ticket": await self._attendance.scan_qr(session_id, class_code, rolling_token, device)}
+
+    async def check_in(
+        self, session_id: str, class_code: str, device_id: str = "", device_fingerprint: str = "", **details
+    ) -> dict:
+        is_new, record = await self._attendance.check_in(
+            session_id, class_code, device_id=device_id, device_fingerprint=device_fingerprint, **details
+        )
+        # מי שמקליד שם של חבר שכבר נרשם לא יקבל אישור כניסה בשמו, אלא רק המכשיר שנרשם
+        may_act = is_new or self._attendance.is_same_device(
+            await self._attendance.live(session_id), record, device_fingerprint or device_id
+        )
         return {
+            "student_token": self._passes.issue(session_id, record.student_id) if may_act else "",
             "status": "registered" if is_new else "already_registered",
             "message": "הנוכחות נרשמה בהצלחה!" if is_new else "הנוכחות שלך כבר נרשמה בשיעור זה.",
             "record": record.to_public_dict(),
         }
+
+    # ==========================================
+    # מנוע האמון ואתגר חי
+    # ==========================================
+    async def get_audit(self, session_id: str) -> dict:
+        live = await self._attendance.live(session_id)
+        async with live.lock:
+            self._anti_cheat.refresh(live)
+            return {
+                "session_id": session_id, **self._anti_cheat.audit_view(live), **self._challenges.view(live),
+            }
+
+    async def start_challenge(self, session_id: str, target_mode: str, duration_seconds: float) -> dict:
+        return await self._challenges.start(session_id, target_mode, duration_seconds)
+
+    async def respond_to_challenge(self, session_id: str, challenge_id: str, student_token: str, answer: str) -> dict:
+        student_id = self._passes.verify(session_id, student_token)
+        return await self._challenges.respond(session_id, challenge_id, student_id, answer)
 
     # ==========================================
     # שאלות וסקרים
@@ -219,8 +277,11 @@ class SmartClassFacade:
     # ==========================================
     # זמן אמת
     # ==========================================
+    @contextmanager
     def lecturer_events(self, session_id: str):
-        return self._hub.subscribe(self._hub.lecturer_channel(session_id))
+        with self._hub.subscribe(self._hub.lecturer_channel(session_id)) as events:
+            self._pulse.ensure_running(session_id)
+            yield events
 
-    def student_events(self, session_id: str):
-        return self._hub.subscribe(self._hub.student_channel(session_id))
+    def student_connection(self, session_id: str):
+        return self._presence.connect(session_id)

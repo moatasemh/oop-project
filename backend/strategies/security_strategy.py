@@ -6,7 +6,7 @@ import json
 import secrets
 import time
 
-from interfaces.security import IPasswordHasher, ITokenSigner
+from interfaces.security import IPasswordHasher, IStudentPassSigner, ITokenSigner
 from models.exceptions import InvalidCredentialsError
 
 PBKDF2_ITERATIONS = 600_000  # המלצת OWASP עבור PBKDF2-HMAC-SHA256
@@ -78,6 +78,26 @@ class HmacJwtSigner(ITokenSigner):
 
     def _sign(self, signed: str) -> bytes:
         return hmac.new(self._secret, signed.encode("utf-8"), hashlib.sha256).digest()
+
+
+class HmacStudentPassSigner(IStudentPassSigner):
+    """אישור כניסה חתום לשיעור אחד, בפורמט student_id.signature. אינו תקף בשיעור אחר."""
+
+    def __init__(self, secret: str):
+        self._secret = secret.encode("utf-8")
+
+    def issue(self, session_id: str, student_id: str) -> str:
+        return f"{student_id}.{self._sign(session_id, student_id)}"
+
+    def verify(self, session_id: str, token: str) -> str:
+        student_id, _, signature = (token or "").rpartition(".")
+        if not hmac.compare_digest(signature.encode("utf-8"), self._sign(session_id, student_id).encode("ascii")):
+            raise InvalidCredentialsError("הזיהוי אינו תקף. יש להירשם שוב מאותו מכשיר.")
+        return student_id
+
+    def _sign(self, session_id: str, student_id: str) -> str:
+        message = f"student-pass:{session_id}:{student_id}".encode("utf-8")
+        return _b64encode(hmac.new(self._secret, message, hashlib.sha256).digest())
 
 
 def _encode_json(data: dict) -> str:

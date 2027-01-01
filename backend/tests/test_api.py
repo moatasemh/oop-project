@@ -16,6 +16,7 @@ PUBLIC_API = {
     "/api/health", "/api/auth/register", "/api/auth/login", "/api/sessions/active",
     "/api/sessions/{session_id}/names", "/api/attendance/checkin", "/api/messages",
     "/api/polls/active", "/api/polls/vote", "/api/student/repos/compare",
+    "/api/sessions/{session_id}/scan", "/api/sessions/{session_id}/challenge/{challenge_id}/respond",
 }
 API_ROUTES = [r for r in main.app.routes if isinstance(r, APIRoute) and r.path.startswith("/api/")]
 LECTURER_ROUTES = [r for r in API_ROUTES if r.path not in PUBLIC_API]
@@ -81,6 +82,7 @@ def test_lecturer_cannot_reach_another_lecturers_resources(client, alice, bob):
         ("GET", f"{c}/repos/status", {}), ("GET", f"{c}/repos/compare?my_repo_url=x", {}),
         ("GET", f"{s}/attendance", {}), ("POST", f"{s}/close", {}), ("POST", f"{s}/override/x", {}),
         ("GET", f"{s}/export", {}), ("GET", f"{s}/export?format=csv", {}), ("POST", f"{s}/audit", {"files": photo}),
+        ("GET", f"{s}/audit", {}), ("POST", f"{s}/challenge", {}),
         ("POST", f"{s}/polls", {"data": {"question": "?", "options": "a,b"}}),
         ("POST", f"{s}/summarize", {"data": {"text": "x"}}), ("GET", f"/api/polls/{poll['id']}/results", {}),
     ]

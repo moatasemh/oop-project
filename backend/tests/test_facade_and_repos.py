@@ -71,6 +71,6 @@ def test_facade_tunnel_url():
         "Info: Requesting new quick Tunnel...\nhttps://old-tunnel.trycloudflare.com\n"
         "Info: Requesting new quick Tunnel...\nhttps://test-tunnel.trycloudflare.com\n"
     )
-    facade = SmartClassFacade(*[MagicMock()] * 7)
+    facade = SmartClassFacade(*[MagicMock()] * 12)
     with patch('facade.os.path.exists', return_value=True), patch('facade.open', mock_open(read_data=log)):
         assert facade.get_public_tunnel_url() == "https://test-tunnel.trycloudflare.com"

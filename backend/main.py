@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
@@ -8,13 +9,15 @@ from fastapi import Depends, FastAPI, File, Form, Request, UploadFile, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from facade import SmartClassFacade
 from factory import SystemFactory
+from models.anti_cheat import RequestOrigin
 from models.domain import ClassSession, Course, Lecturer
 from models.exceptions import (
     ConflictError, DomainError, ExternalServiceError, InvalidCredentialsError, ResourceNotFoundError,
+    StaleQrError,
 )
 from settings import FRONTEND_DIR
 
@@ -35,6 +38,7 @@ SECURITY_HEADERS = {
 }
 API_DOCS_PATHS = {"/docs", "/redoc"}  # הדפים של FastAPI טוענים סקריפטים מ-CDN ואינם מציגים נתונים
 WS_AUTH_TIMEOUT_S = 10
+WS_MAX_MESSAGE_CHARS = 2048
 WS_UNAUTHORIZED, WS_NOT_FOUND, WS_TRY_AGAIN = 4401, 4404, 1013
 
 
@@ -63,6 +67,7 @@ async def add_security_headers(request: Request, call_next):
 async def domain_exception_handler(request: Request, exc: DomainError):
     status_code = 400
     if isinstance(exc, InvalidCredentialsError): status_code = 401
+    elif isinstance(exc, StaleQrError): status_code = 403
     elif isinstance(exc, ResourceNotFoundError): status_code = 404
     elif isinstance(exc, ConflictError): status_code = 409
     elif isinstance(exc, ExternalServiceError):
@@ -267,6 +272,21 @@ async def headcount_audit(session: OwnedSession, facade: Facade, photo: UploadFi
     )
 
 
+@app.get("/api/sessions/{session_id}/audit")
+async def get_audit(session: OwnedSession, facade: Facade):
+    return await facade.get_audit(session.id)
+
+
+class ChallengeBody(BaseModel):
+    target_mode: Literal["suspects_only", "all"] = "suspects_only"
+    duration_seconds: int = Field(7, ge=3, le=60)
+
+
+@app.post("/api/sessions/{session_id}/challenge", status_code=201)
+async def start_challenge(session: OwnedSession, facade: Facade, body: ChallengeBody = ChallengeBody()):
+    return await facade.start_challenge(session.id, body.target_mode, body.duration_seconds)
+
+
 @app.post("/api/sessions/{session_id}/polls", status_code=201)
 async def create_poll(session: OwnedSession, facade: Facade, question: str = Form(...), options: str = Form(...)):
     return await facade.create_poll(session.id, question, options.split(","))
@@ -309,18 +329,50 @@ async def list_student_names(session_id: str, code: str, facade: Facade):
     return {"names": await facade.get_student_names(session_id, code)}
 
 
+@app.post("/api/sessions/{session_id}/scan")
+async def scan_qr(
+    session_id: str,
+    facade: Facade,
+    class_code: str = Form(...),
+    rolling_token: str = Form(...),
+    device_fingerprint: str = Form(""),
+):
+    return await facade.scan_qr(session_id, class_code, rolling_token, device_fingerprint)
+
+
 @app.post("/api/attendance/checkin")
 async def check_in(
+    request: Request,
     facade: Facade,
     session_id: str = Form(...),
     class_code: str = Form(...),
     student_name: str = Form(""),
     student_id: str = Form(""),
     device_id: str = Form(""),
+    device_fingerprint: str = Form(""),
+    rolling_token: str = Form(""),
+    scan_ticket: str = Form(""),
 ):
     return await facade.check_in(
-        session_id, class_code, student_name=student_name, student_id=student_id, device_id=device_id
+        session_id, class_code, student_name=student_name, student_id=student_id, device_id=device_id,
+        device_fingerprint=device_fingerprint, rolling_token=rolling_token, scan_ticket=scan_ticket,
+        origin=request_origin(request),
     )
+
+
+def request_origin(request: Request) -> RequestOrigin:
+    return RequestOrigin(
+        peer_ip=request.client.host if request.client else "",
+        forwarded_for=",".join(request.headers.getlist("x-forwarded-for")),
+        user_agent=request.headers.get("user-agent", ""),
+    )
+
+
+@app.post("/api/sessions/{session_id}/challenge/{challenge_id}/respond")
+async def respond_to_challenge(
+    session_id: str, challenge_id: str, facade: Facade, student_token: str = Form(...), answer: str = Form(...)
+):
+    return await facade.respond_to_challenge(session_id, challenge_id, student_token, answer)
 
 
 @app.post("/api/messages")
@@ -377,7 +429,10 @@ async def lecturer_socket(socket: WebSocket, session_id: str):
 
 @app.websocket("/ws/student/{session_id}")
 async def student_socket(socket: WebSocket, session_id: str):
-    """ציבורי: נשלחים בו רק הסקר הפעיל וסגירת השיעור, ללא פרטי סטודנטים."""
+    """
+    ציבורי: נשלחים בו רק הסקר הפעיל וסגירת השיעור, ללא פרטי סטודנטים.
+    סטודנט שמזדהה באישור הכניסה שלו מדווח בו גם נוכחות, ומקבל אתגרים שמיועדים רק לו.
+    """
     facade: SmartClassFacade = socket.app.state.facade
     await socket.accept()
     try:
@@ -386,13 +441,18 @@ async def student_socket(socket: WebSocket, session_id: str):
         return await socket.close(WS_NOT_FOUND)
     except ExternalServiceError:
         return await socket.close(WS_TRY_AGAIN)
-    with facade.student_events(session_id) as events:
+    async with facade.student_connection(session_id) as connection:
         # הסקר נקרא אחרי ההרשמה לאירועים, כדי שסקר שנוצר בדיוק עכשיו לא ילך לאיבוד
-        await _stream(socket, events, {"type": "poll", "poll": await facade.get_active_poll(session_id)})
+        poll = {"type": "poll", "poll": await facade.get_active_poll(session_id)}
+        await _stream(socket, connection.events, poll, connection.receive)
 
 
-async def _stream(socket: WebSocket, events: asyncio.Queue, first_event: dict) -> None:
-    disconnected = asyncio.create_task(_wait_for_disconnect(socket))
+async def _ignore(message: dict) -> None:
+    """המרצה פועל דרך ה-API, ואין לו מה לשלוח בערוץ הזה."""
+
+
+async def _stream(socket: WebSocket, events: asyncio.Queue, first_event: dict, on_message=_ignore) -> None:
+    disconnected = asyncio.create_task(_receive_until_disconnect(socket, on_message))
     next_event = None
     try:
         await socket.send_json(first_event)
@@ -413,6 +473,14 @@ async def _stream(socket: WebSocket, events: asyncio.Queue, first_event: dict) -
             next_event.cancel()
 
 
-async def _wait_for_disconnect(socket: WebSocket) -> None:
-    while (await socket.receive())["type"] != "websocket.disconnect":
-        pass
+async def _receive_until_disconnect(socket: WebSocket, on_message) -> None:
+    while (frame := await socket.receive())["type"] != "websocket.disconnect":
+        text = frame.get("text") or ""
+        if len(text) > WS_MAX_MESSAGE_CHARS:
+            continue
+        try:
+            message = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(message, dict):
+            await on_message(message)
