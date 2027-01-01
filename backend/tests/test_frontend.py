@@ -40,7 +40,7 @@ def test_new_scripts_are_loaded_as_files_and_served_under_the_csp(client, page, 
             assert forbidden not in res.text, (name, forbidden)
 
 
-@pytest.mark.parametrize("page", ["lecturer", "student", "landing"])
+@pytest.mark.parametrize("page", ["lecturer", "student", "landing", "sandbox"])
 def test_every_element_the_scripts_use_exists_in_the_page(page):
     html = (FRONTEND_DIR / f"{page}.html").read_text(encoding="utf-8")
     ids = re.findall(r'\bid="([\w-]+)"', html)

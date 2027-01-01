@@ -1,0 +1,51 @@
+/* מסך מפוצל להדגמה. ב-RTL העמודה הראשונה היא הימנית: מרצה 60%, טלפונים 40% */
+.split { display: grid; grid-template-columns: 3fr 2fr; gap: 1rem; align-items: start; }
+.split > * { min-width: 0; }
+header.bar h2 a { text-decoration: none; }
+
+#quick-controls { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0.5rem 0; background: var(--pico-background-color); }
+#quick-controls button { flex: 1 1 12rem; width: auto; margin: 0; }
+
+#session-card { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 2rem; text-align: center; }
+#qr-box { display: inline-block; padding: 10px; background: #fff; border-radius: 6px; line-height: 0; }
+
+#projector { text-align: center; background: #fff; color: #111; }
+#projector > * { color: #111; }
+#projector-symbol svg { width: 130px; height: 130px; }
+
+#suspects-table { max-height: 320px; overflow-y: auto; }
+#suspects-table td { font-size: 0.85rem; vertical-align: top; }
+#suspects-table td:not(:last-child) { white-space: nowrap; }
+
+#phones { position: sticky; top: 0.5rem; display: flex; flex-direction: column; gap: 0.75rem; height: calc(100dvh - 1rem); min-height: 640px; }
+.phone {
+  position: relative; display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; overflow: hidden;
+  width: min(100%, 370px); margin: 0 auto; padding: 0; border: 9px solid #1f2937; border-radius: 30px;
+}
+.phone > header { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; margin: 0; padding: 0.4rem 0.9rem; }
+.phone-yoav > header { border-top: 4px solid #dc3c3d; }
+.phone-dana > header { border-top: 4px solid #0aac23; }
+.phone-screen { flex: 1; overflow-y: auto; padding: 0.75rem 0.9rem; }
+.phone-screen button, .phone-screen input[type="text"] { width: 100%; margin-bottom: 0.4rem; padding-block: 0.4rem; }
+.phone-screen input[type="text"] { height: auto; }
+.phone-screen .notice { padding: 0.4rem 0.6rem; margin-bottom: 0.5rem; }
+.phone-block { margin-top: 0.6rem; margin-bottom: 0; }
+.phone-block small { display: block; }
+.phone-poll-options button { padding-block: 0.35rem; }
+.phone .pills label { padding: 0.15rem 0.6rem; font-size: 0.85rem; }
+
+.phone-challenge {
+  position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 0.4rem; padding: 0.75rem; overflow-y: auto; text-align: center; background: #fff; color: #111;
+}
+.phone-challenge > * { margin: 0; color: #111; }
+.phone-symbols { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.4rem; width: 100%; }
+.phone-challenge .symbol-button { padding: 0.3rem; }
+.phone-challenge .symbol-button svg { width: 52px; height: 52px; margin: 0 auto; }
+
+@media (max-width: 900px) {
+  .split { grid-template-columns: 1fr; }
+  #quick-controls { position: static; }
+  #phones { position: static; height: auto; min-height: 0; }
+  .phone { flex: none; height: 540px; }
+}

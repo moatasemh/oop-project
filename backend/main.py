@@ -140,6 +140,10 @@ def serve_lecturer_dashboard(): return FileResponse(FRONTEND_DIR / "lecturer.htm
 def serve_student_portal(): return FileResponse(FRONTEND_DIR / "student.html")
 
 
+@app.get("/sandbox", include_in_schema=False)
+def serve_sandbox(): return FileResponse(FRONTEND_DIR / "sandbox.html")
+
+
 @app.api_route("/demo/walkthrough.mp4", methods=["GET", "HEAD"], include_in_schema=False)
 def serve_demo_video():
     """רק הקובץ הזה: demo_assets מכילה גם רשימות סטודנטים, ולכן התיקייה עצמה אינה מוגשת."""

@@ -48,6 +48,13 @@ def test_landing_page_is_served_at_the_root_under_a_strict_csp(client):
     assert client.get("/static/landing.css").status_code == 200
 
 
+def test_sandbox_page_is_served_under_a_strict_csp(client):
+    assert_strict_page(client, "/sandbox", "sandbox.html", ("common", "charts", "sandbox-phone", "sandbox"))
+    assert client.get("/static/sandbox.css").status_code == 200
+    # ההדגמה לא תדרוס את הטוקן של מרצה שמחובר באותה לשונית
+    assert "'classpulse:token'" not in (FRONTEND_DIR / "static" / "sandbox.js").read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("path,page", [("/student", "student.html"), ("/lecturer", "lecturer.html")])
 def test_student_and_lecturer_pages_are_unchanged_routes(client, path, page):
     res = client.get(path)

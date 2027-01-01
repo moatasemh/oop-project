@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ClassPulse — מצב הדגמה</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/sandbox.css">
+  <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js" defer></script>
+  <script src="/static/common.js" defer></script>
+  <script src="/static/charts.js" defer></script>
+  <script src="/static/sandbox-phone.js" defer></script>
+  <script src="/static/sandbox.js" defer></script>
+</head>
+<body>
+  <main class="container-fluid">
+    <header class="bar">
+      <div>
+        <h2><a href="/">ClassPulse</a> · מצב הדגמה</h2>
+        <small class="muted">שיעור זמני ומבודד משלכם. נתוני ההדגמה מדומים ונמחקים מעצמם.</small>
+      </div>
+      <div class="actions">
+        <button type="button" id="reset-btn" class="secondary outline">איפוס ההדגמה</button>
+      </div>
+    </header>
+    <p id="alert" class="notice" role="status" hidden></p>
+
+    <div id="workspace" class="split" hidden>
+      <section id="lecturer-pane" aria-label="מסך המרצה">
+        <div id="quick-controls">
+          <button type="button" id="simulate-btn">הדמה כיתה (40 בכיתה + 10 רמאים)</button>
+          <button type="button" id="challenge-btn" class="contrast">הפעל אתגר 7 שניות</button>
+          <button type="button" id="close-btn" class="secondary">סיים שיעור ושלח משוב</button>
+        </div>
+
+        <article id="session-card">
+          <div id="qr-area">
+            <div id="qr-box">
+              <canvas id="qr-canvas" width="200" height="200" role="img" aria-label="קוד QR לרישום נוכחות"></canvas>
+              <div id="qr-source" hidden></div>
+              <div id="qr-bar" class="countdown" aria-hidden="true"><span></span></div>
+            </div>
+          </div>
+          <div>
+            <p>קוד כיתתי</p>
+            <h1 id="class-code"></h1>
+            <p>נרשמו <strong id="present-count">0</strong> מתוך <span id="roster-size">0</span></p>
+            <small class="muted">הקוד מתחלף כל 4 שניות, כמו בכיתה אמיתית.</small>
+          </div>
+        </article>
+
+        <article id="projector" aria-live="polite" hidden>
+          <p>קיבלתם אתגר בטלפון? בחרו את הסמל הזה:</p>
+          <div id="projector-symbol"></div>
+          <h3 id="projector-title"></h3>
+          <div id="projector-bar" class="countdown"><span></span></div>
+          <p id="projector-seconds" role="timer"></p>
+          <p id="projector-counts" role="status"></p>
+        </article>
+
+        <article id="trust-card">
+          <header class="bar">
+            <h4>לוח אמינות</h4>
+            <div id="trust-distribution" class="actions"></div>
+          </header>
+          <p id="gap-alert" class="notice bad" role="alert" hidden></p>
+          <p id="scoreboard" class="notice good" role="status" hidden></p>
+          <p id="no-suspects" class="muted">אין כרגע חשודים. לחצו "הדמה כיתה" כדי למלא את השיעור.</p>
+          <div id="suspects-table" class="scroll-x" hidden>
+            <table>
+              <thead><tr><th>סטודנט</th><th>אמון</th><th>ראיות</th></tr></thead>
+              <tbody id="suspects-tbody"></tbody>
+            </table>
+          </div>
+        </article>
+
+        <article id="polls-card">
+          <header><h4>סקר בלחיצה אחת</h4></header>
+          <div class="actions">
+            <button type="button" data-template="understood">הבנתי / איבדתי</button>
+            <button type="button" data-template="board_abcd">לוח א-ד</button>
+            <button type="button" data-template="pace">קצב השיעור</button>
+          </div>
+          <div id="poll-results" hidden>
+            <div class="bar">
+              <div><strong id="poll-heading"></strong> <small id="poll-status" class="muted" role="status"></small></div>
+              <button type="button" id="poll-close" class="small secondary">סגור סקר</button>
+            </div>
+            <div id="poll-bars"></div>
+          </div>
+        </article>
+
+        <article>
+          <header><h4>מד בלבול חי</h4></header>
+          <div id="confusion-meter" class="meter">
+            <span id="confusion-percent">0%</span>
+            <div>
+              <strong id="confusion-label" role="status"></strong>
+              <p id="confusion-count" class="muted"></p>
+            </div>
+          </div>
+          <div id="confusion-chart"></div>
+        </article>
+
+        <article id="feedback-card" hidden>
+          <header class="bar">
+            <h4>משוב ותדריך</h4>
+            <div class="actions">
+              <button type="button" id="export-btn" class="outline small">ייצוא CSV ל-Moodle</button>
+            </div>
+          </header>
+          <p id="feedback-count" role="status"></p>
+          <ul id="feedback-comments"></ul>
+          <button type="button" id="brief-btn">צור תדריך לשיעור הבא</button>
+          <div id="brief-result" hidden>
+            <h5 id="brief-headline"></h5>
+            <ul id="brief-findings"></ul>
+            <ol id="brief-recommendations"></ol>
+            <small class="muted">בהדגמה התדריך נכתב לפי כללים קבועים. בקורס אמיתי כותב אותו Gemini.</small>
+          </div>
+        </article>
+      </section>
+
+      <aside id="phones" aria-label="טלפונים של שני סטודנטים"></aside>
+    </div>
+  </main>
+</body>
+</html>
