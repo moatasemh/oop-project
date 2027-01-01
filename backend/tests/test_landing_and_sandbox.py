@@ -1,9 +1,15 @@
 """בדיקות לדף הבית, למצב ההדגמה ולחבילת מוכנות הכיתה."""
+import asyncio
+import importlib.util
 import re
+import sys
+import threading
 import time
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import uvicorn
 from starlette.websockets import WebSocketDisconnect
 
 from conftest import build_facade
@@ -313,3 +319,66 @@ def test_sandbox_brief_never_calls_the_ai_service(client, monkeypatch):
     monkeypatch.setattr(ai, "generate", lambda evidence: pytest.fail("the sandbox must not spend AI quota"))
     assert sandbox.post(f"{sandbox.session_url}/close").status_code == 200
     assert sandbox.post(f"{sandbox.session_url}/brief").json()["brief"]["headline"]
+
+
+# ==========================================
+# חבילת בדיקות המוכנות (scripts/classroom_readiness_suite.py)
+# ==========================================
+def load_readiness_suite():
+    path = FRONTEND_DIR.parent / "scripts" / "classroom_readiness_suite.py"
+    spec = importlib.util.spec_from_file_location("classroom_readiness_suite", path)
+    module = sys.modules[spec.name] = importlib.util.module_from_spec(spec)  # dataclass מחפש את המודול כאן
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def live_server(repo, tmp_path):
+    """uvicorn אמיתי על פורט פנוי, כי חבילת הבדיקות מדברת HTTP ו-WebSocket."""
+    import main
+    main.app.state.facade_builder = lambda: build_facade(repo, tmp_path)
+    server = uvicorn.Server(uvicorn.Config(main.app, host="127.0.0.1", port=0, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 15
+    while not server.started:
+        assert thread.is_alive() and time.monotonic() < deadline, "the server did not start"
+        time.sleep(0.02)
+    yield f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+    server.should_exit = True
+    thread.join(timeout=15)
+
+
+def test_readiness_suite_passes_against_a_real_server_and_cleans_up(live_server, repo):
+    suite = load_readiness_suite()
+    options = suite.Options(herd=10)
+    results = asyncio.run(suite.run_suites(live_server, options, selected=(1, 2, 5), log=lambda *_: None))
+
+    assert all(r.passed for r in results), suite.render_console(results)
+    assert repo.get_records("courses") == []  # גם שיעור שנשאר פתוח נסגר ונמחק
+
+
+def test_readiness_suite_metrics_and_report():
+    suite = load_readiness_suite()
+    assert [suite.percentile(list(range(1, 101)), q) for q in (50, 95, 99)] == [50, 95, 99]
+    metrics = suite.classify_metrics({"c1", "c2", "l1"}, {"c1", "c2", "c3"}, {"l1", "l2", "l3", "l4"})
+    assert (metrics["recall"], metrics["precision"], metrics["fpr"]) == (2 / 3, 2 / 3, 0.25)
+    assert suite.profile_for("http://localhost:8000") == "local"
+    assert suite.profile_for("https://user-space.hf.space") == "cloud"
+    assert Counter(kind for _, kind in suite.red_team_cast()) == {
+        "legit": 37, "legit_vpn": 3, "colluder": 3, "remote": 4, "ghost": 3,
+    }
+
+    ok, bad = suite.SuiteResult("ok"), suite.SuiteResult("bad")
+    ok.check("p95 < 500 ms", "12 ms", True)
+    bad.check("recall >= 90%", "50%", False)
+    assert ok.passed and not bad.passed and not suite.SuiteResult("nothing checked").passed
+    report = suite.render_report([ok, bad], "http://x", "local", "in memory", datetime(2027, 1, 1))
+    assert "1/2 suites passed" in report and "| recall >= 90% | 50% | FAIL |" in report
+    assert "2027-01-01 00:00:00 UTC" in report and "in memory" in report
+
+
+def test_readiness_suite_reports_an_unreachable_server(capsys):
+    suite = load_readiness_suite()
+    assert suite.main(["--url", "http://127.0.0.1:9", "--suites", "5"]) == 2
+    assert "Cannot run against" in capsys.readouterr().err

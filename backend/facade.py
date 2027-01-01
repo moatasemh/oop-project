@@ -168,6 +168,11 @@ class SmartClassFacade:
     async def close_session(self, session_id: str, final_headcount: int | None) -> dict:
         return await self._attendance.close_session(session_id, final_headcount)
 
+    async def set_headcount(self, session_id: str, count: int) -> dict:
+        """ספירה ידנית של המרצה, למשל כשאין מצלמה. מחזיר את תמונת הבקרה המעודכנת."""
+        await self._attendance.set_headcount(session_id, count)
+        return await self.get_audit(session_id)
+
     async def override_attendance(self, session_id: str, student_id: str) -> dict:
         return (await self._attendance.manual_override(session_id, student_id)).to_dict()
 

@@ -85,6 +85,7 @@ def test_lecturer_cannot_reach_another_lecturers_resources(client, alice, bob):
         ("GET", f"{s}/attendance", {}), ("POST", f"{s}/close", {}), ("POST", f"{s}/override/x", {}),
         ("GET", f"{s}/export", {}), ("GET", f"{s}/export?format=csv", {}), ("POST", f"{s}/audit", {"files": photo}),
         ("GET", f"{s}/audit", {}), ("POST", f"{s}/challenge", {}),
+        ("POST", f"{s}/headcount", {"data": {"count": 1}}),
         ("POST", f"{s}/polls", {"data": {"question": "?", "options": "a,b"}}),
         ("POST", f"{s}/polls/quick", {"json": {"template": "pace"}}), ("POST", f"{s}/polls/{poll['id']}/close", {}),
         ("GET", f"{s}/feedback/summary", {}), ("POST", f"{s}/brief", {}), ("GET", f"{s}/brief", {}),
@@ -318,3 +319,20 @@ def test_all_sockets_are_covered():
     assert {r.path for r in main.app.routes if isinstance(r, APIWebSocketRoute)} == {
         "/ws/lecturer/{session_id}", "/ws/student/{session_id}",
     }
+
+
+def test_manual_headcount_activates_audit_mode(alice):
+    _, session = alice.setup_session()
+    s = f"/api/sessions/{session['id']}"
+    for name in ("דנה לוי", "יוסי כהן"):
+        res = alice.client.post("/api/attendance/checkin", data={
+            "session_id": session["id"], "class_code": session["class_code"], "student_name": name,
+        })
+        assert res.status_code == 200, res.text
+
+    audit = alice.post(f"{s}/headcount", data={"count": 1}).json()
+    assert (audit["audit_mode"], audit["headcount"], audit["delta"]) == (True, 1, 1)
+    assert audit["suspects"]
+    assert alice.post(f"{s}/headcount", data={"count": -1}).status_code == 422
+    assert alice.post(f"{s}/close").json()["final_headcount"] == 1  # סגירה בלי מספר שומרת את הספירה
+    assert alice.post(f"{s}/headcount", data={"count": 2}).status_code >= 400

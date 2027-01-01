@@ -305,6 +305,11 @@ async def headcount_audit(session: OwnedSession, facade: Facade, photo: UploadFi
     )
 
 
+@app.post("/api/sessions/{session_id}/headcount")
+async def set_headcount(session: OwnedSession, facade: Facade, count: int = Form(..., ge=0)):
+    return await facade.set_headcount(session.id, count)
+
+
 @app.get("/api/sessions/{session_id}/audit")
 async def get_audit(session: OwnedSession, facade: Facade):
     return await facade.get_audit(session.id)
