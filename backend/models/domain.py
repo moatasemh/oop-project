@@ -24,6 +24,21 @@ class VerificationLevel(str, Enum):
     REGISTERED = "REGISTERED"
     VERIFIED_ACTIVE = "VERIFIED_ACTIVE"
     MANUAL_OVERRIDE = "MANUAL_OVERRIDE"
+    VERIFIED_LIVE = "VERIFIED_LIVE"            # עבר אתגר אימות חי
+    FLAGGED_UNVERIFIED = "FLAGGED_UNVERIFIED"  # נכשל באתגר או לא ענה
+
+
+class TrustStatus(str, Enum):
+    TRUSTED = "trusted"
+    SUSPICIOUS = "suspicious"
+    FLAGGED = "flagged"
+    VERIFIED_LIVE = "verified_live"
+    FLAGGED_UNVERIFIED = "flagged_unverified"
+
+
+MAX_TRUST = 100
+TRUSTED_FROM = 70
+SUSPICIOUS_FROM = 40
 
 
 class Entity:
@@ -104,9 +119,22 @@ class AttendanceRecord(Entity):
     status: str
     verification_level: str
     course_id: str = ""
-    trust_score: int = 100
+    trust_score: int = MAX_TRUST
     device_hash: str = ""
     checked_in_at: str = ""
+    audit_evidence: list[dict] = field(default_factory=list)  # האותות שמהם הורכב הציון
+    checkin_facts: dict = field(default_factory=dict)         # ראה CheckInFacts
+
+    @property
+    def trust_status(self) -> TrustStatus:
+        """תוצאת אתגר חי גוברת על הציון."""
+        if self.verification_level == VerificationLevel.VERIFIED_LIVE.value:
+            return TrustStatus.VERIFIED_LIVE
+        if self.verification_level == VerificationLevel.FLAGGED_UNVERIFIED.value:
+            return TrustStatus.FLAGGED_UNVERIFIED
+        if self.trust_score >= TRUSTED_FROM:
+            return TrustStatus.TRUSTED
+        return TrustStatus.SUSPICIOUS if self.trust_score >= SUSPICIOUS_FROM else TrustStatus.FLAGGED
 
     def to_public_dict(self) -> dict:
         """מה שהסטודנט מקבל על עצמו, בלי ציון אמון וטביעת מכשיר."""
