@@ -1,3 +1,12 @@
+{
+	servers {
+		# cloudflared and Docker reach Caddy from this range. Without it Caddy discards the X-Forwarded-For header
+		# that the tunnel adds, and every student appears to come from the same address.
+		# Keep in sync with TRUSTED_PROXIES in the backend.
+		trusted_proxies static 172.16.0.0/12
+	}
+}
+
 :80 {
 	# FastAPI is the only public gateway. PocketBase is reachable on the internal Docker network only.
 	# reverse_proxy upgrades WebSocket connections (/ws/*) without extra configuration.

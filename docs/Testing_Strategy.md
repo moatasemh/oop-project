@@ -19,11 +19,14 @@ The Smart Classroom testing strategy is organized into three distinct layers:
 
 ## 2. Class-Level Testing Matrix
 
-The following table maps all **18 core system classes and interfaces** to their respective test cases:
+The following table maps the core system classes and interfaces to their respective test cases:
 
 | Class Under Test | Test Objective | Test Type | Expected Result |
 | :--- | :--- | :--- | :--- |
 | **`SmartRatioSuspicionStrategy`** | Verify class-level and per-student suspicion calculations based on headcount deltas and activity levels. | Unit | Correct `SuspicionLevel` enum (`NONE`, `LOW`, `MEDIUM`, `HIGH`). |
+| **Trust signals** (`strategies/anti_cheat/`) | Verify thresholds, time windows, grouping and spoofing resistance of every signal. | Unit | Expected code and delta for each student, none for the rest. |
+| **`AntiCheatService`, `ChallengeService`** | Verify audit mode, Top-K selection, targeted challenge, timeout and restart. | Service | Only suspects are challenged. Passing gives 100, missing deducts 40. |
+| **Trust engine as a whole** | Simulate 40 legitimate students and 10 cheaters. | Simulation | Recall of at least 90% and no false positives. |
 | **`TokenShingleSimilarity`** | Verify structural code fingerprinting normalizes tokens and computes Jaccard similarity scores. | Unit | Identical code yields 1.0; different code yields < 0.5. |
 | **`ExcelExportStrategy`** | Verify spreadsheet generation includes correct headers and handles data conversion. | Unit | Returns `bytes` representing a valid `.xlsx` file (starts with `PK`). |
 | **`GeminiVisionStrategy`** | Verify `count_heads` parsing logic and fallback behavior on API failure. | Unit (Mocked API) | Extracts integer from string; raises `ExternalServiceError` on failure. |

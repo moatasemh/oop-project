@@ -21,6 +21,7 @@ Existing digital classroom tools (video conferencing platforms, static LMS porta
    * **Zero-Friction Student Check-In:** Students scan a QR code that carries the session and its 6-character class code, and pick their name (`POST /api/attendance/checkin`). Returning students are remembered per course and confirm with one tap.
    * **AI Vision Headcount:** The lecturer uploads a classroom photo; Gemini Vision counts visible students automatically.
    * **Automated Suspicion Scoring:** Compares registered check-ins against the AI headcount and individual student engagement (polls answered, questions asked) to assign suspicion levels (`NONE`, `LOW`, `MEDIUM`, `HIGH`) both class-wide and per student.
+   * **Dynamic Trust Score & 7-Second Challenge:** Every check-in starts at 100 and is rescored live from independent anti-cheat signals. See [Trust Engine](#trust-engine).
    * **Live Dashboard & Spreadsheet Export:** Real-time attendance table powered by WebSockets with manual override, a live check-in speed timer, and one-click Excel or Moodle CSV export.
 2. **Real-Time & Offline Student Q&A & Suggestions:**
    * Students submit questions, comments, or suggestions from their phones both in real time during class and offline (persisted in PocketBase for asynchronous lecturer review), appearing immediately in the lecturer's console when live and automatically upgrading their verification status to `VERIFIED_ACTIVE`.
@@ -55,6 +56,24 @@ The system runs as a containerized microservices stack orchestrated with **Docke
 * Public student endpoints never return the class code, emails or device hashes.
 * Student input is rendered with `textContent` only, and a Content-Security-Policy blocks inline scripts.
 
+### Trust Engine
+Each signal is a class implementing `IAntiCheatSignalStrategy`. `AntiCheatService` recomputes the score from stored facts on every change, so the order of events does not matter.
+
+| Signal | Code | Effect |
+| :--- | :--- | :--- |
+| `RollingQRStrategy` | `STALE_QR` | -45 in balanced mode, rejected with `403` in strict mode, ignored in fast mode |
+| `DeviceCollusionStrategy` | `SHARED_DEVICE` / `FOREIGN_KNOWN_DEVICE` / `RAPID_SUBNET_BURST` | -45 / -30 / -15 |
+| `NetworkCoLocationStrategy` | `REMOTE_NETWORK_OUTLIER` | -25 once 5 students form the classroom network. Never blocks |
+| `PresenceEngagementStrategy` | `GHOST_DISCONNECT`, `POLL_PARTICIPATION`, `CLASS_ENGAGEMENT` | -20, +25, +10 (each credit once per session) |
+| `HeadcountAuditStrategy` | `HEADCOUNT_SUSPECT` | No score change. Selects the Top-K suspects when more students checked in than were counted |
+| `LiveChallengeStrategy` | `PASSED_` / `FAILED_` / `MISSED_LIVE_CHALLENGE` | Locked at 100 / -40 / -40 |
+
+* **Statuses:** `trusted` (70 and up), `suspicious` (40-69), `flagged` (below 40), `verified_live`, `flagged_unverified`.
+* **Rolling QR:** the token changes every 4 seconds. Opening the link exchanges it for a 3-minute ticket bound to that device, so time spent choosing a name is not penalized.
+* **Student pass:** check-in returns a signed token to the device that checked in. Presence reports and challenge answers require it, so knowing a classmate's name is not enough to answer for them.
+* **Privacy:** fingerprints, subnets and browsers are stored only as keyed hashes. IP addresses are never stored.
+* **Limits:** a low score is a reason to check, not proof. Two identical phones can produce the same fingerprint, a guess passes the challenge 1 time in 6, and a student whose phone stays locked misses it. Ask everyone to unlock their phone first, and run a poll before the audit: without one, students who leave right after checking in look like students who simply locked their phone.
+
 ### High-Concurrency Check-In
 1. The session's roster and attendance are held in memory (`LiveSession`), and an `asyncio.Lock` per session makes "already checked in?" and "check in" one atomic step.
 2. The student gets an answer immediately. The database write goes to a `WriteQueue` with a single writer, which retries with backoff while PocketBase is unavailable.
@@ -64,7 +83,7 @@ The system runs as a containerized microservices stack orchestrated with **Docke
 ### Applied OOP & SOLID Design Patterns
 * **Facade Pattern (`backend/facade.py`):** `SmartClassFacade` exposes a clean, unified interface to the HTTP layer, hiding the complexity of repositories, AI services, and strategy orchestration.
 * **Factory Pattern (`backend/factory.py`):** `SystemFactory` centralizes object creation and dependency wiring across the application via `bootstrap()`.
-* **Strategy Pattern (`backend/strategies/` & `backend/interfaces/strategies.py`):** Encapsulates interchangeable algorithms behind abstract interfaces (`IHeadcountStrategy`, `ISuspicionStrategy`, `IExportStrategy`, `ISimilarityStrategy`).
+* **Strategy Pattern (`backend/strategies/` & `backend/interfaces/strategies.py`):** Encapsulates interchangeable algorithms behind abstract interfaces (`IHeadcountStrategy`, `ISuspicionStrategy`, `IExportStrategy`, `ISimilarityStrategy`, `IAntiCheatSignalStrategy`).
 * **Repository Pattern (`backend/repositories/`):** Decouples business logic from PocketBase persistence details via `IDataRepository` (`backend/interfaces/repository.py`).
 
 ---
@@ -76,9 +95,10 @@ oop-project/
 ├── backend/
 │   ├── interfaces/                    # Abstract contracts (SOLID DIP)
 │   │   ├── repository.py              # IDataRepository
-│   │   ├── security.py                # IPasswordHasher, ITokenSigner
-│   │   └── strategies.py              # IHeadcountStrategy, ISuspicionStrategy, IExportStrategy, ISimilarityStrategy
+│   │   ├── security.py                # IPasswordHasher, ITokenSigner, IStudentPassSigner
+│   │   └── strategies.py              # IHeadcountStrategy, ISuspicionStrategy, IExportStrategy, ISimilarityStrategy, IAntiCheatSignalStrategy
 │   ├── models/
+│   │   ├── anti_cheat.py              # TrustSignal, CheckInFacts, SessionSnapshot, challenge symbols
 │   │   ├── domain.py                  # Lecturer, Course, Enrollment, ClassSession, AttendanceRecord, SuspicionReport
 │   │   └── exceptions.py              # DomainError hierarchy
 │   ├── repositories/
@@ -89,6 +109,10 @@ oop-project/
 │   │   ├── auth_service.py            # Lecturer registration and login
 │   │   ├── course_service.py          # Courses and CSV rosters
 │   │   ├── attendance_service.py      # Sessions, check-in, Q&A, polls, audit, export
+│   │   ├── anti_cheat_service.py      # Trust score, evidence and audit mode
+│   │   ├── challenge_service.py       # 7-second visual challenge
+│   │   ├── student_presence.py        # Student WebSocket: identity and page visibility
+│   │   ├── session_pulse.py           # Rotating QR token and time-based signals
 │   │   ├── live_session.py            # In-memory state of one session
 │   │   ├── write_queue.py             # Background writes with retry and flush
 │   │   ├── realtime_hub.py            # WebSocket event fan-out
@@ -100,6 +124,7 @@ oop-project/
 │   │   ├── csv_utils.py               # CSV decoding and column detection
 │   │   └── job_store.py               # Background jobs, private to their owner
 │   ├── strategies/                    # Vision, suspicion, export (Excel, Moodle CSV), similarity, security
+│   │   └── anti_cheat/                # One file per trust signal
 │   ├── tests/                         # pytest suite, runs without PocketBase or network access
 │   ├── facade.py                      # SmartClassFacade (single entry point for the HTTP layer)
 │   ├── factory.py                     # SystemFactory (composition root)
@@ -110,7 +135,7 @@ oop-project/
 ├── frontend/
 │   ├── lecturer.html                  # Login, registration and live dashboard
 │   ├── student.html                   # Student mobile page (/student)
-│   └── static/                        # common.js, lecturer.js, student.js, app.css
+│   └── static/                        # common.js, lecturer(-trust).js, student(-trust).js, app.css
 ├── demo_assets/
 │   └── students.csv                   # 60 fictional students for the demo course
 ├── docs/                              # Software engineering deliverables
@@ -126,6 +151,7 @@ oop-project/
 The suite runs over an in-memory repository (`fakes.py`) that can simulate slow writes and outages:
 * **`test_api.py`:** Tenant isolation on every lecturer route, authentication, data leaks, exports, WebSockets and frontend safety checks.
 * **`test_checkin_engine.py`:** 75 concurrent check-ins with 15 duplicates, restart during a session, outage recovery and flush on close.
+* **`test_anti_cheat.py`:** Every trust signal, the challenge, and a simulated class of 40 students and 10 cheaters. Add `-rP` to print its recall and false positive rate.
 * **`test_write_queue.py`:** Ordering, retry, rejection and flush timeout of the write queue.
 * **`test_persistence.py`:** Pagination beyond 500 records, token renewal, filter injection, and schema creation and upgrade.
 * **`test_auth.py`**, **`test_services.py`**, **`test_strategies.py`**, **`test_facade_and_repos.py`:** Passwords and tokens, business rules, algorithms, homework comparison.
@@ -229,6 +255,8 @@ Follow these steps to run a complete end-to-end demonstration of the Smart Class
 1. Toward the end of the lecture (after students have participated in polls and Q&A), go to **"בקרת כמות היברידית"** on the lecturer dashboard and upload a classroom photo.
 2. Click **"ספור ראשים וחשב דרגת חשד"**.
 3. The background worker processes the image via Gemini Vision. If the registered student count exceeds the AI headcount, `SmartRatioSuspicionStrategy` computes the class-level suspicion score, headcount delta, and per-student suspicion breakdown (factoring in each student's live poll/Q&A participation).
+
+4. If more students checked in than were counted, the **"לוח אמינות וזיהוי רמאויות"** panel shows the gap and the ranked suspects. Ask the class to unlock their phones and click **"הפעל אתגר אימות"**. Only the suspects get the challenge.
 
 ### Step 6: Close Session & One-Click Excel Export (Feature 1)
 1. At the bottom of the attendance card, enter the final physical headcount and click **"סגור רישום"** (`POST /api/sessions/{session_id}/close`).

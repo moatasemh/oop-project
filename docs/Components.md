@@ -77,6 +77,8 @@
   * **Responsibilities:** Contract `calculate(...) -> SuspicionReport` and `classify_student(...)` for two-tier suspicion evaluation.
 * **`IExportStrategy(ABC)` (`backend/interfaces/strategies.py`)**
   * **Responsibilities:** Contract `media_type()`, `file_extension()`, and `export(students: list, records: list, session_id: str = "") -> bytes` for attendance report generation.
+* **`IAntiCheatSignalStrategy(ABC)` (`backend/interfaces/strategies.py`)**
+  * **Responsibilities:** Contract `evaluate(snapshot: SessionSnapshot) -> dict[str, list[TrustSignal]]` for one trust signal, evaluated as a pure function of the whole class.
 * **`ISimilarityStrategy(ABC)` (`backend/strategies/similarity_strategy.py`)**
   * **Responsibilities:** Contract `fingerprint(sources: dict[str, str]) -> set[int]` and `score(a: set[int], b: set[int]) -> float` for code similarity comparison.
 
@@ -94,6 +96,14 @@
   * **Responsibilities:** Data transfer wrapper combining the class-level `SuspicionReport` with per-student suspicion breakdowns (`to_dict()`).
 * **`AttendanceService` (`backend/services/attendance_service.py`)**
   * **Responsibilities:** Core classroom domain service managing student roster seeding (`import_students_from_csv`), session lifecycle (`open_session`, `close_session`, `get_active_or_latest_session`), idempotent student check-in (`check_in_student`), manual overrides (`manual_override`), live Q&A (`send_message`), KISS polls (`create_poll`, `get_active_poll`, `submit_poll_vote`, `get_poll_results`), automatic verification upgrades (`_upgrade_verification`), and hybrid vision auditing (`audit_headcount`) via injected `IHeadcountStrategy`, `ISuspicionStrategy`, and `IExportStrategy`.
+* **`AntiCheatService` (`backend/services/anti_cheat_service.py`)**
+  * **Responsibilities:** Runs the injected signal strategies in stages, updates trust scores and evidence (`refresh`), ranks suspects and builds the audit view (`audit_view`).
+* **`ChallengeService` (`backend/services/challenge_service.py`)**
+  * **Responsibilities:** Runs the 7-second visual challenge: target selection (`start`), answers (`respond`) and server-side timeout (`resolve`).
+* **`StudentPresenceService` (`backend/services/student_presence.py`)**
+  * **Responsibilities:** Identifies student WebSocket connections and reports page visibility to `AntiCheatService`.
+* **`SessionPulse` (`backend/services/session_pulse.py`)**
+  * **Responsibilities:** Pushes the rotating QR token every 4 seconds and re-evaluates time-based signals while a lecturer is connected.
 * **`AIService` (`backend/services/ai_service.py`)**
   * **Responsibilities:** Encapsulates Google Gemini API calls (`_generate_with_retry`) with audio extraction (`extract_audio`) to generate Markdown lecture summaries (`summarize_content`).
 * **`RepoComparisonService` (`backend/services/repo_comparison_service.py`)**
@@ -112,6 +122,8 @@
   * **Responsibilities:** Deterministic test/fallback strategy returning a configurable `fixed_count` without external API calls.
 * **`SmartRatioSuspicionStrategy(ISuspicionStrategy)` (`backend/strategies/suspicion_strategy.py`)**
   * **Responsibilities:** Computes class-level suspicion (`calculate`) from the ratio/delta between registered check-ins, active participants, and AI headcount, and classifies each student (`classify_student`) into a `SuspicionLevel` with a Hebrew explanation.
+* **`RollingQRStrategy`, `DeviceCollusionStrategy`, `NetworkCoLocationStrategy`, `PresenceEngagementStrategy`, `HeadcountAuditStrategy`, `LiveChallengeStrategy` (`backend/strategies/anti_cheat/`)**
+  * **Responsibilities:** The signals of the trust engine, described in the [README](../README.md#trust-engine).
 * **`ExcelExportStrategy(IExportStrategy)` (`backend/strategies/export_strategy.py`)**
   * **Responsibilities:** Exports attendance rosters, statuses, verification levels, and the uploaded classroom photo (when available for `session_id`) into an `.xlsx` Excel spreadsheet (`export`).
 * **`TokenShingleSimilarity(ISimilarityStrategy)` (`backend/strategies/similarity_strategy.py`)**
