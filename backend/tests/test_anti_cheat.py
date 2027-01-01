@@ -1,5 +1,6 @@
 """בדיקות למנוע האמון: כל אסטרטגיה בנפרד, אתגר האימות, והדמיית כיתה מלאה עם רמאים."""
 import asyncio
+import random
 
 import pytest
 import pytest_asyncio
@@ -22,7 +23,7 @@ from strategies.anti_cheat.rolling_qr import TICKET_TTL_S, RollingQRStrategy
 from strategies.vision_strategy import MockHeadcountStrategy
 
 T0 = 1_800_000_000.0  # תחילת חלון של 4 שניות
-ANDROID = "Mozilla/5.0 (Android 16)"
+IPHONE, ANDROID = "Mozilla/5.0 (iPhone)", "Mozilla/5.0 (Android 16)"
 
 
 class Clock:
@@ -681,3 +682,89 @@ def test_lecturer_socket_receives_rotating_tokens(client, alice):
         event = socket.receive_json()
     assert event["type"] == "qr_token" and event["token"] != first["token"]
     assert 3000 < event["expires_in_ms"] <= 4000 == event["period_ms"]
+
+
+# ==========================================
+# 6. הדמיית צוות אדום: 40 סטודנטים בכיתה + 10 רמאים
+# ==========================================
+async def simulate_red_team(room, rng):
+    """
+    מחזיר (לפני האתגר, אחרי האתגר): קבוצות המזהים שהמערכת אינה סומכת עליהם.
+
+    40 בכיתה: 37 ברשת הכיתה ו-3 ב-VPN. כשליש נועלים את הטלפון מיד אחרי הרישום, כמו שקורה באמת.
+    10 רמאים: 3 על אותו מכשיר, 4 מהבית עם צילום מסך ישן, ו-3 שסרקו ויצאו מהכיתה.
+    """
+    legit, colluders = [f"st{i}" for i in range(40)], ["st40", "st41", "st42"]
+    remote, ghosts = ["st43", "st44", "st45", "st46"], ["st47", "st48", "st49"]
+    on_vpn, lock_phone = set(legit[:3]), set(legit[5:18])
+    does_not_vote = {"st0", "st20", "st21", "st22"}  # st0 ב-VPN ולא מצביע, ולכן יתנקה רק באתגר
+    screenshot = room.token()
+
+    arrivals = sorted([(rng.uniform(0, 60), s) for s in legit + colluders + ghosts]
+                      + [(rng.uniform(60, 120), s) for s in remote])
+    start = room.clock()
+    for at, student in arrivals:
+        room.clock.now = start + at
+        details = {"agent": IPHONE if rng.random() < 0.45 else f"{ANDROID} {rng.randrange(6)}",
+                   "ip": f"132.70.5.{rng.randrange(1, 250)}"}
+        if student in on_vpn:
+            details["ip"] = f"185.{10 + int(student[2:])}.7.9"
+        elif student in remote:
+            details.update(ip=f"{79 + int(student[2:])}.176.3.2", rolling_token=screenshot)
+        elif student in colluders:
+            details.update(device="one-phone", agent=IPHONE)
+        await room.check_in(student, **details)
+        await room.connect(student)
+        if student in ghosts:
+            await room.disconnect(student)
+        elif student in lock_phone:
+            await room.set_visible(student, False)
+
+    room.clock.now += 300
+    poll = await room.facade.create_poll(room.id, "מה הפלט?", ["א", "ב"])
+    for student in legit:
+        if student not in does_not_vote:
+            await room.set_visible(student, True)
+            await room.facade.vote_in_poll(room.id, poll["id"], student, rng.choice("אב"))
+    for student in remote[:2]:  # גם רמאי מהבית יכול להצביע
+        await room.facade.vote_in_poll(room.id, poll["id"], student, "א")
+
+    await room.count_heads(40)
+    before = await untrusted(room)
+    challenge = await room.facade.start_challenge(room.id, "suspects_only", 7)
+    target = challenge["target"]["id"]
+    wrong = next(s.id for s in CHALLENGE_SYMBOLS if s.id != target)
+    for student in (t["student_id"] for t in challenge["targets"]):
+        if student in legit:
+            symbol = target
+        elif student in remote:
+            symbol = wrong  # רואה את הכפתורים, אבל לא את המקרן
+        else:
+            continue        # הטלפון בכיס, או שלשונית אחת מתוך שלוש
+        await room.facade.respond_to_challenge(room.id, challenge["challenge_id"], room.tokens[student], symbol)
+    await room.expire(challenge)
+    return before, await untrusted(room), {t["student_id"] for t in challenge["targets"]}
+
+
+async def untrusted(room):
+    """ההגדרה המחמירה: גם 'חשוד' נספר כהתראה, ולא רק 'חשד גבוה'."""
+    live = await room.facade._attendance.live(room.id)
+    return {s for s, r in live.records.items() if r.trust_status.value not in ("trusted", "verified_live")}
+
+
+@pytest_async
+@pytest.mark.parametrize("seed", range(5))
+async def test_red_team_40_legitimate_and_10_cheaters(make_class, seed):
+    room = await make_class(50)
+    before, after, targets = await simulate_red_team(room, random.Random(seed))
+    cheaters = {f"st{i}" for i in range(40, 50)}
+    legit = {f"st{i}" for i in range(40)}
+
+    recall, fpr = len(after & cheaters) / len(cheaters), len(after & legit) / len(legit)
+    print(f"\nRED-TEAM seed={seed}: challenged={len(targets)} (legitimate: {len(targets & legit)}) | "
+          f"before challenge: recall={len(before & cheaters) / 10:.0%} FPR={len(before & legit) / 40:.1%} | "
+          f"after challenge: recall={recall:.0%} FPR={fpr:.1%}")
+    assert recall >= 0.9
+    assert fpr == 0
+    assert (await room.record("st0")).trust_status.value == "verified_live"  # VPN שהתנקה באתגר
+    assert (await room.record("st1")).trust_status.value == "trusted"        # VPN שהצביע בסקר
