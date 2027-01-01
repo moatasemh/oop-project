@@ -1,78 +1,82 @@
-import requests
+"""
+בדיקת עומס: כל הכיתה נרשמת באותו רגע, כולל לחיצות כפולות.
+    python load_test.py [כתובת]        ברירת מחדל: http://localhost:8080
+מתחבר כמרצה הדמו, פותח שיעור חדש, ובודק שהרישום הושלם בפחות מ-30 שניות.
+"""
+import os
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-# הכתובת של המערכת (אם אתה מריץ מתוך הקונטיינר, שנה ל- "http://proxy")
-BASE_URL = "http://localhost:8080"
+import requests
+
+BASE_URL = (sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8080").rstrip("/")
+EMAIL = os.getenv("LECTURER_EMAIL", "demo@classpulse.edu")
+PASSWORD = os.getenv("LECTURER_PASSWORD", "demo1234")
+DUPLICATES = 15
+TARGET_SECONDS = 30
 
 
-def main():
-    print("🚀 מתחיל בדיקת עומס - מדמה 50 סטודנטים...")
+class DemoClass:
+    """שיעור פתוח לבדיקה, דרך ה-API של המרצה."""
 
-    # 1. שליפת הסשן הפעיל
-    try:
-        res = requests.get(f"{BASE_URL}/api/sessions/active")
-        session_data = res.json().get("session")
-        if not session_data or session_data.get("status") != "OPEN":
-            print("❌ שגיאה: אין סשן פתוח. נא לפתוח רישום נוכחות בדשבורד המרצה קודם.")
-            return
+    def __init__(self, title: str):
+        login = requests.post(f"{BASE_URL}/api/auth/login", json={"email": EMAIL, "password": PASSWORD}, timeout=15)
+        login.raise_for_status()
+        self.headers = {"Authorization": f"Bearer {login.json()['token']}"}
+        course_id = self.api("GET", "/api/courses")["courses"][0]["id"]
+        self.students = self.api("GET", f"/api/courses/{course_id}/roster")["students"]
+        self.session = self.api("POST", f"/api/courses/{course_id}/sessions", data={"title": title})
 
-        session_id = session_data["id"]
-        class_code = session_data["class_code"]
-        print(f"✅ נמצא סשן פעיל. קוד כיתתי: {class_code}, ID: {session_id}")
+    def api(self, method: str, path: str, **kwargs) -> dict:
+        res = requests.request(method, f"{BASE_URL}{path}", headers=self.headers, timeout=60, **kwargs)
+        res.raise_for_status()
+        return res.json()
 
-    except Exception as e:
-        print(f"❌ שגיאה בשליפת סשן: {e}")
-        return
+    def check_in(self, student: dict) -> tuple[str, float]:
+        """מחזיר (סטטוס, זמן תגובה באלפיות שנייה)."""
+        started = time.perf_counter()
+        res = requests.post(f"{BASE_URL}/api/attendance/checkin", timeout=TARGET_SECONDS, data={
+            "session_id": self.session["id"],
+            "class_code": self.session["class_code"],
+            "student_id": student["id"],
+        })
+        elapsed = (time.perf_counter() - started) * 1000
+        return (res.json()["status"] if res.ok else f"HTTP {res.status_code}"), elapsed
 
-    # 2. שליפת רשימת הסטודנטים
-    try:
-        res = requests.get(f"{BASE_URL}/api/students/names")
-        students = res.json()
-        print(f"✅ נטענו {len(students)} סטודנטים מהמערכת.")
-    except Exception as e:
-        print(f"❌ שגיאה בשליפת סטודנטים: {e}")
-        return
+    def view(self) -> dict:
+        return self.api("GET", f"/api/sessions/{self.session['id']}/attendance")
 
-    if not students:
-        print("❌ רשימת הסטודנטים ריקה. נסה לרענן את דף המרצה כדי לטעון אותם.")
-        return
+    def close(self) -> dict:
+        return self.api("POST", f"/api/sessions/{self.session['id']}/close")
 
-    # 3. הכנת 50 בקשות רישום
-    students_to_register = students[:50]
 
-    def register_student(student):
-        try:
-            payload = {
-                "student_name": student["name"],
-                "class_code": class_code
-            }
-            # שליחת בקשת POST
-            res = requests.post(f"{BASE_URL}/api/attendance/checkin", data=payload, timeout=15)
-            if res.status_code == 200:
-                return True
-            else:
-                print(f"⚠️ נכשל ברישום {student['name']}: {res.text}")
-                return False
-        except Exception as e:
-            print(f"⚠️ שגיאת רשת ברישום {student['name']}: {e}")
-            return False
+def main() -> int:
+    demo = DemoClass("בדיקת עומס: רישום")
+    arrivals = demo.students + demo.students[:DUPLICATES]
+    print(f"שולח {len(arrivals)} רישומים במקביל ({len(demo.students)} סטודנטים, {DUPLICATES} כפולים)...")
 
-    print(f"🔥 שולח {len(students_to_register)} בקשות רישום במקביל (בו-זמנית)...")
+    started = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=len(arrivals)) as pool:
+        results = list(pool.map(demo.check_in, arrivals))
+    elapsed = time.perf_counter() - started
 
-    start_time = time.time()
+    statuses = [status for status, _ in results]
+    times = sorted(ms for _, ms in results)
+    closed = demo.close()
+    print(f"נרשמו: {statuses.count('registered')}, כפולים שזוהו: {statuses.count('already_registered')}, "
+          f"שגיאות: {[s for s in statuses if s.startswith('HTTP')]}")
+    print(f"זמן כולל: {elapsed:.2f} שניות. תגובה חציונית: {times[len(times) // 2]:.0f}ms, איטית ביותר: {times[-1]:.0f}ms")
+    print(f"לפי השרת: {closed['metrics']['checkin_count']} נרשמו ב-{closed['metrics']['elapsed_seconds']} שניות, "
+          f"{closed['unsaved_records']} לא נשמרו")
 
-    # שימוש ב-ThreadPoolExecutor כדי לשלוח 50 בקשות בו זמנית
-    with ThreadPoolExecutor(max_workers=50) as executor:
-        results = list(executor.map(register_student, students_to_register))
-
-    end_time = time.time()
-
-    success_count = sum(results)
-    print(f"\n✅ הושלם! {success_count} מתוך {len(students_to_register)} נרשמו בהצלחה.")
-    print(f"⏱️ זמן כולל לספיגת העומס: {end_time - start_time:.2f} שניות")
-    print("👉 עכשיו תסתכל על דשבורד המרצה - המונה אמור לזנק!")
+    passed = (
+        statuses.count("registered") == closed["metrics"]["checkin_count"] == len(demo.students)
+        and closed["unsaved_records"] == 0 and elapsed < TARGET_SECONDS
+    )
+    print("עבר" if passed else "נכשל")
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

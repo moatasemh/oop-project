@@ -46,13 +46,10 @@ The following table maps all **18 core system classes and interfaces** to their 
 
 ## 3. Automated Test Suite
 
-The automated suite uses `pytest` and `pytest-mock`. It is organized into four files under `backend/tests/`:
-* **`backend/tests/conftest.py`:** Configures module paths, mocked dependencies, and sample domain entities.
-* **`backend/tests/test_services.py`:** Tests `AttendanceService` (check-in, closed sessions, invalid students, polls, messages, vision audit).
-* **`backend/tests/test_facade_and_repos.py`:** Tests `RepoComparisonService`, `GitHubClient`, `ExcelExportStrategy`, and `SmartClassFacade`.
-* **`backend/tests/test_strategies.py`:** Tests `SmartRatioSuspicionStrategy` (class-level deltas and per-student risk classification) and `TokenShingleSimilarity` ($k$-shingle fingerprinting and scoring).
+The automated suite uses `pytest` and `pytest-asyncio`. Services run over an in-memory repository (`backend/tests/fakes.py`) that simulates PocketBase, including slow writes and outages, so no external service is needed. The test files are described in the [README](../README.md#automated-test-suite-backendtests).
 
 ### How to Run the Tests
 ```bash
-docker exec -it class_python_backend pytest /app/tests -v
+.venv/Scripts/python.exe -m pytest     # Windows
+.venv/bin/python -m pytest             # Linux / macOS
 ```

@@ -18,10 +18,10 @@ Existing digital classroom tools (video conferencing platforms, static LMS porta
 
 ### Implemented Features
 1. **Hybrid Smart Attendance & Suspicion Auditing (Primary Feature):**
-   * **Zero-Friction Student Check-In:** Students scan a dynamic QR code displayed on the projector, select their name, and enter a 2-digit session code (`POST /api/attendance/checkin`).
+   * **Zero-Friction Student Check-In:** Students scan a QR code that carries the session and its 6-character class code, and pick their name (`POST /api/attendance/checkin`). Returning students are remembered per course and confirm with one tap.
    * **AI Vision Headcount:** The lecturer uploads a classroom photo; Gemini Vision counts visible students automatically.
    * **Automated Suspicion Scoring:** Compares registered check-ins against the AI headcount and individual student engagement (polls answered, questions asked) to assign suspicion levels (`NONE`, `LOW`, `MEDIUM`, `HIGH`) both class-wide and per student.
-   * **Live Dashboard & Spreadsheet Export:** Real-time attendance table powered by WebSockets with manual override and one-click CSV/Excel export.
+   * **Live Dashboard & Spreadsheet Export:** Real-time attendance table powered by WebSockets with manual override, a live check-in speed timer, and one-click Excel or Moodle CSV export.
 2. **Real-Time & Offline Student Q&A & Suggestions:**
    * Students submit questions, comments, or suggestions from their phones both in real time during class and offline (persisted in PocketBase for asynchronous lecturer review), appearing immediately in the lecturer's console when live and automatically upgrading their verification status to `VERIFIED_ACTIVE`.
 3. **On-the-Spot KISS Polls:**
@@ -31,8 +31,11 @@ Existing digital classroom tools (video conferencing platforms, static LMS porta
 5. **GitHub Homework Repository Comparison:**
    * Upload a CSV dataset of student GitHub assignment links (`POST /api/repos/import`) and compare any target repository URL (`GET /api/repos/compare`) against the stored corpus using structural $k$-shingle code similarity (`RepoComparisonService`, `GitHubClient`, and `TokenShingleSimilarity`).
 
+6. **Multi-Lecturer & Multi-Course:**
+   * Lecturers register their own accounts (JWT). Each lecturer manages several courses, and each course has its own roster, sessions, polls and homework corpus. A lecturer can never see another lecturer's data.
+
 ### Out of Scope (Per Assignment Guidelines)
-* Direct integration with external institutional systems (Moodle, Zoom, or מידע אישי).
+* Direct integration with external institutional systems (Moodle, Zoom, or מידע אישי). Attendance can be exported as a CSV file that Moodle imports.
 * Native iOS/Android mobile app stores (delivered purely as a responsive mobile web app).
 
 ---
@@ -41,10 +44,22 @@ Existing digital classroom tools (video conferencing platforms, static LMS porta
 
 The system runs as a containerized microservices stack orchestrated with **Docker Compose**:
 
-* **Reverse Proxy (`Caddy`):** Single entry point on port `8080`, routing `/api/*` to FastAPI, `/pb/*` to PocketBase, and `/` to static frontend assets.
-* **Backend (`FastAPI` — Python 3.12):** Asynchronous REST API, background job execution (`job_store`), and automatic database schema migration on startup.
-* **Database & Realtime Engine (`PocketBase`):** Embedded SQLite database with built-in authentication and real-time WebSocket subscriptions for live UI updates.
+* **Reverse Proxy (`Caddy`):** Single entry point on port `8080`. Everything goes to FastAPI, including WebSockets. PocketBase is not reachable from outside the Docker network.
+* **Backend (`FastAPI` — Python 3.12):** The only public gateway: asynchronous REST API, WebSockets (`/ws/*`), background jobs (`job_store`), and automatic database schema creation, upgrade and lockdown on startup. Runs as a single worker because check-in state lives in memory.
+* **Database (`PocketBase` 0.25.9):** Embedded SQLite database. Every collection is superuser-only, and FastAPI is its sole client.
 * **Public Connectivity (`Cloudflare Tunnel`):** Exposes the local server over HTTPS (`trycloudflare.com`) so students can connect immediately over cellular data (4G/5G) without university Wi-Fi isolation issues.
+
+### Security Model
+* Lecturers live in a dedicated `lecturers` collection (PBKDF2-HMAC-SHA256, random salt per user) and sign in with an HS256 JWT. They are never PocketBase superusers.
+* Every lecturer endpoint checks the token and the ownership of the course. Another lecturer's resource answers `404`, exactly like one that does not exist.
+* Public student endpoints never return the class code, emails or device hashes.
+* Student input is rendered with `textContent` only, and a Content-Security-Policy blocks inline scripts.
+
+### High-Concurrency Check-In
+1. The session's roster and attendance are held in memory (`LiveSession`), and an `asyncio.Lock` per session makes "already checked in?" and "check in" one atomic step.
+2. The student gets an answer immediately. The database write goes to a `WriteQueue` with a single writer, which retries with backoff while PocketBase is unavailable.
+3. Attendance IDs are derived from (session, student), so the database itself also rejects duplicates and retries are safe.
+4. Closing a session and shutting the server down both flush the queue first. A hard crash (power loss, `kill -9`) can still lose writes that were queued at that moment.
 
 ### Applied OOP & SOLID Design Patterns
 * **Facade Pattern (`backend/facade.py`):** `SmartClassFacade` exposes a clean, unified interface to the HTTP layer, hiding the complexity of repositories, AI services, and strategy orchestration.
@@ -57,81 +72,63 @@ The system runs as a containerized microservices stack orchestrated with **Docke
 ## 4. Project Structure & Backend Python Modules
 
 ```text
-oop2/
+oop-project/
 ├── backend/
-│   ├── interfaces/                    # Abstract base classes & contracts (SOLID DIP)
-│   │   ├── repository.py              # IDataRepository persistence interface
-│   │   └── strategies.py              # IHeadcountStrategy, ISuspicionStrategy, IExportStrategy
-│   ├── models/                        # Core domain entities & custom exceptions
-│   │   ├── domain.py                  # SuspicionLevel, Student, ClassSession, AttendanceRecord, SuspicionReport
+│   ├── interfaces/                    # Abstract contracts (SOLID DIP)
+│   │   ├── repository.py              # IDataRepository
+│   │   ├── security.py                # IPasswordHasher, ITokenSigner
+│   │   └── strategies.py              # IHeadcountStrategy, ISuspicionStrategy, IExportStrategy, ISimilarityStrategy
+│   ├── models/
+│   │   ├── domain.py                  # Lecturer, Course, Enrollment, ClassSession, AttendanceRecord, SuspicionReport
 │   │   └── exceptions.py              # DomainError hierarchy
-│   ├── repositories/                  # Data access implementations
-│   │   └── pocketbase_repo.py         # PocketBaseRepository REST API persistence
-│   ├── services/                      # Core business logic & external integrations
-│   │   ├── attendance_service.py      # AttendanceService & AuditResult
-│   │   ├── ai_service.py              # AIService (Gemini lecture video & transcript summary)
-│   │   ├── repo_comparison_service.py # RepoComparisonService (CSV ingestion & similarity)
-│   │   ├── github_client.py           # GitHubClient (authenticated GitHub API wrapper)
-│   │   └── job_store.py               # Non-blocking background worker queue
-│   ├── strategies/                    # Concrete Strategy Pattern implementations
-│   │   ├── vision_strategy.py         # GeminiVisionStrategy & MockHeadcountStrategy
-│   │   ├── suspicion_strategy.py      # SmartRatioSuspicionStrategy
-│   │   ├── export_strategy.py         # ExcelExportStrategy
-│   │   └── similarity_strategy.py     # ISimilarityStrategy & TokenShingleSimilarity
-│   ├── tests/                         # Automated unit & integration test suite (pytest)
-│   │   ├── conftest.py                # Shared pytest fixtures (mock_repo, attendance_service, sample entities)
-│   │   ├── test_facade_and_repos.py   # Tests for SmartClassFacade, GitHubClient, RepoComparisonService & ExcelExportStrategy
-│   │   ├── test_services.py           # Tests for AttendanceService (check-in, polls, Q&A upgrades & headcount audit)
-│   │   └── test_strategies.py         # Tests for SmartRatioSuspicionStrategy & TokenShingleSimilarity
-│   ├── facade.py                      # SmartClassFacade (unified backend entry point)
-│   ├── factory.py                     # SystemFactory (dependency injection & bootstrap)
-│   ├── main.py                        # FastAPI routes, startup auto-migration & static serving
-│   ├── Dockerfile                     # Backend container image definition
-│   └── requirements.txt               # Python dependencies
+│   ├── repositories/
+│   │   ├── pocketbase_repo.py         # PocketBaseRepository (pagination, token renewal)
+│   │   ├── pocketbase_schema.py       # Collection schemas, upgrade and lockdown
+│   │   └── query.py                   # Injection-safe filters and record IDs
+│   ├── services/
+│   │   ├── auth_service.py            # Lecturer registration and login
+│   │   ├── course_service.py          # Courses and CSV rosters
+│   │   ├── attendance_service.py      # Sessions, check-in, Q&A, polls, audit, export
+│   │   ├── live_session.py            # In-memory state of one session
+│   │   ├── write_queue.py             # Background writes with retry and flush
+│   │   ├── realtime_hub.py            # WebSocket event fan-out
+│   │   ├── insights_service.py        # Lecture summaries and homework reviews
+│   │   ├── ai_service.py              # Gemini client
+│   │   ├── repo_comparison_service.py # Homework similarity per course
+│   │   ├── github_client.py           # GitHub API wrapper
+│   │   ├── demo_seeder.py             # Demo lecturer and course
+│   │   ├── csv_utils.py               # CSV decoding and column detection
+│   │   └── job_store.py               # Background jobs, private to their owner
+│   ├── strategies/                    # Vision, suspicion, export (Excel, Moodle CSV), similarity, security
+│   ├── tests/                         # pytest suite, runs without PocketBase or network access
+│   ├── facade.py                      # SmartClassFacade (single entry point for the HTTP layer)
+│   ├── factory.py                     # SystemFactory (composition root)
+│   ├── settings.py                    # Environment configuration
+│   ├── main.py                        # FastAPI routes, authorization dependencies, WebSockets
+│   ├── Dockerfile
+│   └── requirements.txt
 ├── frontend/
-│   ├── login.html                     # Lecturer authentication page
-│   ├── lecturer.html                  # Lecturer live control dashboard & projector QR view
-│   └── index.html                     # Student KISS mobile web interface (/student)
+│   ├── lecturer.html                  # Login, registration and live dashboard
+│   ├── student.html                   # Student mobile page (/student)
+│   └── static/                        # common.js, lecturer.js, student.js, app.css
 ├── demo_assets/
-│   └── students.csv                   # Class roster seeded automatically into PocketBase
-├── docs/                              # Software engineering deliverables (To-Do items 3–9)
-│   ├── Tools_Report.md                # Technical tools evaluation & real-life benchmarks
-│   ├── SoW.md                         # Statement of Work
-│   ├── SRS.md                         # Software Requirements Specification
-│   ├── Use_Cases.md                   # Client stories & main use cases
-│   ├── Components.md                  # Software component definitions
-│   ├── Diagrams.md                    # Low-level UML Class & Sequence diagrams
-│   └── Testing_Strategy.md            # Testing strategy mapped to system classes
-├── .env.example                       # Environment variables template (copy to .env and fill keys)
-├── Caddyfile                          # Reverse proxy routing rules
+│   └── students.csv                   # 60 fictional students for the demo course
+├── docs/                              # Software engineering deliverables
+├── .env.example                       # Environment variables template
+├── Caddyfile                          # Reverse proxy rules
 ├── docker-compose.yml                 # Multi-container orchestration
-├── featur2test.py                     # Demo load-testing script simulating 50 concurrent student Q&A messages
-├── load_test.py                       # Demo load-testing script simulating 50 concurrent student check-ins
-└── README.md                          # Project overview, setup, demo guide & conclusions
+├── load_test.py                       # 75 simultaneous check-ins against a running server
+├── featur2test.py                     # 60 simultaneous student questions against a running server
+└── README.md
 ```
 
 ### Automated Test Suite (`backend/tests/`)
-The `backend/tests/` directory provides isolated `pytest` unit and integration tests covering the core OOP layers without requiring live external API calls:
-* **`conftest.py`:** Configures module paths and supplies reusable test fixtures (`mock_repo`, `attendance_service` injected with `MockHeadcountStrategy`, `sample_student`, and `sample_session`).
-* **`test_services.py`:** Verifies `AttendanceService` business logic, including valid check-ins, invalid `class_code` rejection (`InvalidCredentialsError`), closed session handling (`SessionClosedError`), unknown student validation (`ResourceNotFoundError`), duplicate check-in idempotency, automatic poll closing, `VERIFIED_ACTIVE` status upgrades upon Q&A or poll voting, and hybrid vision headcount auditing.
-* **`test_facade_and_repos.py`:** Tests `ExcelExportStrategy` `.xlsx` binary generation, `GitHubClient` URL parsing and mocked repository file fetching, `RepoComparisonService` CSV ingestion and similarity comparison, and `SmartClassFacade` tunnel URL extraction from `tunnel.log`.
-* **`test_strategies.py`:** Validates `SmartRatioSuspicionStrategy` class-level delta scoring (`NONE` vs. `HIGH`) and per-student risk classification, as well as `TokenShingleSimilarity` $k$-shingle fingerprinting and Jaccard similarity scoring.
-
-### `backend/requirements.txt`
-```text
-fastapi==0.115.6
-uvicorn[standard]==0.34.0
-google-genai==2.9.0
-requests==2.32.3
-python-dotenv==1.0.1
-python-multipart==0.0.20
-Pillow==10.4.0
-imageio-ffmpeg==0.5.1
-openpyxl==3.1.2
-pytest==8.0.0
-pytest-mock==3.12.0
-httpx>=0.28.1
-```
+The suite runs over an in-memory repository (`fakes.py`) that can simulate slow writes and outages:
+* **`test_api.py`:** Tenant isolation on every lecturer route, authentication, data leaks, exports, WebSockets and frontend safety checks.
+* **`test_checkin_engine.py`:** 75 concurrent check-ins with 15 duplicates, restart during a session, outage recovery and flush on close.
+* **`test_write_queue.py`:** Ordering, retry, rejection and flush timeout of the write queue.
+* **`test_persistence.py`:** Pagination beyond 500 records, token renewal, filter injection, and schema creation and upgrade.
+* **`test_auth.py`**, **`test_services.py`**, **`test_strategies.py`**, **`test_facade_and_repos.py`:** Passwords and tokens, business rules, algorithms, homework comparison.
 
 ---
 
@@ -166,6 +163,11 @@ PB_ADMIN_PASSWORD=1234567890
 POCKETBASE_URL=http://pocketbase:8090
 PYTHONUNBUFFERED=1
 
+# python -c "import secrets; print(secrets.token_hex(32))"
+JWT_SECRET=
+# Set to false on any deployment that real students use
+SEED_DEMO=true
+
 GEMINI_API_KEY=your_gemini_api_key_here
 GEMINI_VISION_MODEL=gemini-3.5-flash-lite
 GEMINI_SUMMARY_MODEL=gemini-3.5-flash-lite
@@ -176,23 +178,24 @@ GITHUB_TOKEN=your_github_token_here
 
 ### 2. Start the System
 ```bash
-docker compose up -d
+docker compose up -d --build
 ```
 
 ### 3. Access Endpoints
 * **Lecturer Login:** `http://localhost:8080/`
 * **Lecturer Dashboard:** `http://localhost:8080/lecturer`
-* **Student Mobile View (Local):** `http://localhost:8080/student` (or scan the live QR code displayed on the lecturer dashboard for public mobile access)
+* **Student Mobile View (Local):** `http://localhost:8080/student` is opened through the QR code on the lecturer dashboard, which carries the session and class code
 
 ### 4. Running Automated Tests & Demo Load Scripts
 * **Unit & Service Test Suite (`pytest`):**
   ```bash
-  docker exec -it class_python_backend pytest /app/tests -v
+  .venv/Scripts/python.exe -m pytest     # Windows
+  .venv/bin/python -m pytest             # Linux / macOS
   ```
-* **50-Student Concurrency Load Tests (requires an open session):**
+* **Load Tests (need a running server with the demo lecturer):**
   ```bash
-  python load_test.py      # Simulates 50 concurrent attendance check-ins
-  python featur2test.py    # Simulates 50 concurrent student Q&A submissions
+  python load_test.py      # 75 simultaneous check-ins, 15 of them duplicates
+  python featur2test.py    # 60 simultaneous student questions
   ```
 
 ---
@@ -202,14 +205,14 @@ docker compose up -d
 Follow these steps to run a complete end-to-end demonstration of the Smart Classroom system.
 
 ### Step 1: Lecturer Setup & Session Initiation
-1. Open `http://localhost:8080/` and log in (default: `admin@example.com` / `1234567890`).
+1. Open `http://localhost:8080/` and log in with the demo account (`demo@classpulse.edu` / `demo1234`), or register a new one.
 2. On the dashboard, click **"פתח רישום נוכחות"** (Open Attendance).
-   - *Note: The system automatically loads the student roster (`students.csv`) on startup. If it's empty, the UI will automatically seed it.*
-3. A dynamic QR code, a 2-digit class code, and a live registration counter will appear on the screen (for projector display).
+   - *Note: The demo account comes with a course of 60 fictional students. For other courses, upload a CSV roster.*
+3. A dynamic QR code, a 6-character class code, and a live counter with the check-in speed will appear on the screen (for projector display).
 
 ### Step 2: Student Mobile Check-In (Feature 1)
 1. Scan the QR code with a smartphone (or open the link directly).
-2. Select a name from the dropdown, enter the 2-digit class code shown on the projector, and click **"אשר נוכחות"** (Confirm).
+2. Select a name from the list (the code is filled in by the QR link) and click **"אשר נוכחות"** (Confirm).
 3. The lecturer's live counter and table will update instantly via WebSockets.
 
 ### Step 3: Live Q&A & KISS Polls (Features 2 & 3)
@@ -228,8 +231,8 @@ Follow these steps to run a complete end-to-end demonstration of the Smart Class
 3. The background worker processes the image via Gemini Vision. If the registered student count exceeds the AI headcount, `SmartRatioSuspicionStrategy` computes the class-level suspicion score, headcount delta, and per-student suspicion breakdown (factoring in each student's live poll/Q&A participation).
 
 ### Step 6: Close Session & One-Click Excel Export (Feature 1)
-1. At the bottom of the attendance card, enter the final physical headcount and click **"אשר וסגור רישום"** (`POST /api/sessions/{session_id}/close`).
-2. Click **"ייצוא גיליון Excel"** (`GET /api/sessions/{session_id}/export`) to generate and download a formatted Excel (`XLSX`) spreadsheet containing the full attendance roster, statuses, verification levels, and the uploaded classroom photo.
+1. At the bottom of the attendance card, enter the final physical headcount and click **"סגור רישום"** (`POST /api/sessions/{session_id}/close`).
+2. Click **"ייצוא CSV ל-Moodle"** (`GET /api/sessions/{session_id}/export?format=csv`) for a file that Moodle imports, or **"ייצוא Excel"** to generate and download a formatted Excel (`XLSX`) spreadsheet containing the full attendance roster, statuses, verification levels, and the uploaded classroom photo.
 
 ### Step 7: GitHub Homework Comparison (Feature 5)
 1. At the bottom of the dashboard, upload a `.csv` of student GitHub links using **"העלה קובץ קישורים"**.
@@ -239,6 +242,6 @@ Follow these steps to run a complete end-to-end demonstration of the Smart Class
 
 ## 8. Results & Conclusions
 
-* **Concurrency & Live Demo Readiness:** Load testing with 50 concurrent simulated students (`load_test.py` and `featur2test.py` via `ThreadPoolExecutor`) confirmed that simultaneous check-ins (`POST /api/attendance/checkin`) and live question submissions (`POST /api/messages`) complete within ~1–2 seconds without SQLite locking errors, updating the lecturer dashboard in real time via WebSockets.
+* **Concurrency:** `load_test.py` sends 75 simultaneous check-ins (15 duplicates) through the real HTTP stack and reports the total time, the response times and how many records the server saved.
 * **AI Performance & Latency:** Offloading Gemini Vision headcounts and video summarization to an asynchronous background job store (`job_store.py`) eliminated HTTP timeouts and delivered headcount audits in ~1–3 seconds.
 * **Architecture Takeaway:** Combining a strict OOP backend (`SmartClassFacade`, `SystemFactory`, Strategy & Repository patterns) with lightweight KISS frontend templates enabled rapid iteration ("vibe coding" + structured engineering) while keeping every core component isolated and unit-testable.
