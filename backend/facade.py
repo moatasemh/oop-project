@@ -226,10 +226,18 @@ class SmartClassFacade:
     async def create_poll(self, session_id: str, question: str, options: list[str]) -> dict:
         return await self._attendance.create_poll(session_id, question, options)
 
+    async def create_quick_poll(self, session_id: str, template_id: str) -> dict:
+        return await self._attendance.create_quick_poll(session_id, template_id)
+
+    async def close_poll(self, session_id: str, poll_id: str, correct_answer: str = "") -> dict:
+        return await self._attendance.close_poll(session_id, poll_id, correct_answer)
+
     async def get_active_poll(self, session_id: str) -> dict | None:
         return await self._attendance.active_poll(session_id)
 
-    async def vote_in_poll(self, session_id: str, poll_id: str, student_id: str, answer: str) -> dict:
+    async def vote_in_poll(self, session_id: str, poll_id: str, student_token: str, answer: str) -> dict:
+        """ההצבעה מחזירה אמון, ולכן נדרש אישור הכניסה ולא רק מזהה, שכל חבר לכיתה יכול לדעת."""
+        student_id = self._passes.verify(session_id, student_token)
         if await self._attendance.vote(session_id, poll_id, student_id, answer):
             return {"status": "success", "message": "הצבעתך נקלטה"}
         return {"status": "already_voted", "message": "כבר הצבעת בסקר זה"}

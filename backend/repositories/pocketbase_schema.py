@@ -111,6 +111,9 @@ COLLECTIONS: dict[str, list[dict]] = {
         _text("question", required=True),
         _json("options", required=True),
         _text("status", required=True),
+        _text("kind"),
+        _text("correct_answer"),
+        _date("opened_at"),
     ],
     "poll_votes": [
         _text("poll_id", required=True),

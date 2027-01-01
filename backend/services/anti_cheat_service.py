@@ -111,21 +111,30 @@ class AntiCheatService:
     # ==========================================
     # ניקוד
     # ==========================================
-    def refresh(self, live: LiveSession, unsaved: AttendanceRecord | None = None) -> None:
+    def refresh(self, live: LiveSession, unsaved: AttendanceRecord | None = None) -> bool:
         """
-        מחשב מחדש את כל הציונים, ושומר ומפרסם רק את מה שהשתנה.
+        מחשב מחדש את כל הציונים, ושומר ומפרסם רק את מה שהשתנה. מחזיר האם משהו השתנה.
         unsaved: רישום חדש שהקורא עצמו עומד לשמור ולפרסם.
         """
+        changed = False
         for student_id, (score, signals) in self._score(live.snapshot(self.clock())).items():
             record = live.records[student_id]
             evidence = [s.to_dict() for s in signals]
             if (record.trust_score, record.audit_evidence) == (score, evidence):
                 continue
             record.trust_score, record.audit_evidence = score, evidence
+            changed = True
             if record is not unsaved:
                 self._save(live, record)
                 self._hub.publish(self._hub.lecturer_channel(live.session.id), live.attendance_event(record))
         self._publish_audit(live)
+        return changed
+
+    def publish_trust_panel(self, live: LiveSession) -> None:
+        """שולח את הפאנל המלא, כך שהמרצה רואה אמון שחוזר בלי לטעון אותו מחדש."""
+        self._hub.publish(
+            self._hub.lecturer_channel(live.session.id), {"type": "trust_panel", **self.audit_view(live)}
+        )
 
     def record_challenge(self, live: LiveSession, outcomes: dict[str, ChallengeOutcome]) -> None:
         for student_id, outcome in outcomes.items():

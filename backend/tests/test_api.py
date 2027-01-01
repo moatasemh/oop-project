@@ -84,6 +84,7 @@ def test_lecturer_cannot_reach_another_lecturers_resources(client, alice, bob):
         ("GET", f"{s}/export", {}), ("GET", f"{s}/export?format=csv", {}), ("POST", f"{s}/audit", {"files": photo}),
         ("GET", f"{s}/audit", {}), ("POST", f"{s}/challenge", {}),
         ("POST", f"{s}/polls", {"data": {"question": "?", "options": "a,b"}}),
+        ("POST", f"{s}/polls/quick", {"json": {"template": "pace"}}), ("POST", f"{s}/polls/{poll['id']}/close", {}),
         ("POST", f"{s}/summarize", {"data": {"text": "x"}}), ("GET", f"/api/polls/{poll['id']}/results", {}),
     ]
     # כל נתיב עם מזהה של משאב חייב להופיע ברשימת הניסיונות

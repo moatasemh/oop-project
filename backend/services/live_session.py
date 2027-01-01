@@ -1,5 +1,6 @@
 import asyncio
 import re
+from collections import Counter
 from datetime import datetime, timezone
 from functools import lru_cache
 
@@ -47,7 +48,7 @@ class LiveSession:
         self.records: dict[str, AttendanceRecord] = {r.student_id: r for r in records}
         self.messages: list[dict] = []
         self.votes: dict[str, dict[str, dict]] = {}  # poll_id -> student_id -> הצבעה
-        self.active_poll: dict | None = None
+        self.polls: dict[str, dict] = {}             # poll_id -> כל סקרי השיעור, לפי סדר הפתיחה
         self.challenges: list[dict] = []                 # אתגרים שהסתיימו
         self.device_history: dict[str, set[str]] = {}    # student_id -> מכשירים משיעורים קודמים בקורס
         self.presence: dict[str, dict[object, bool]] = {}  # student_id -> חיבור פתוח -> האם הדף גלוי
@@ -98,6 +99,35 @@ class LiveSession:
         account = enrollment.student_email.split("@")[0]
         hint = f"{account[:2]}…{account[-2:]}" if account else f"קבוצה {enrollment.group or '-'}"
         return f"{enrollment.student_name} ({hint})"
+
+    # ---------- סקרים ----------
+    @property
+    def active_poll(self) -> dict | None:
+        """הסקר הפתוח כפי שהסטודנטים רואים אותו: בלי התוצאות ובלי התשובה הנכונה."""
+        poll = next((p for p in reversed(self.polls.values()) if p["status"] == "active"), None)
+        return {k: poll[k] for k in ("id", "session_id", "question", "options", "kind")} if poll else None
+
+    def poll_report(self, poll_id: str) -> dict:
+        """סקר ותוצאותיו למרצה, במספרים בלבד. מי ענה מה נשלח רק בבקשה מפורשת."""
+        poll = self.polls[poll_id]
+        counts = Counter(vote["answer"] for vote in self.votes.get(poll_id, {}).values())
+        total = sum(counts.values())
+
+        def percent(option: str) -> int:
+            return round(100 * counts[option] / total) if total else 0
+
+        return {
+            **poll,
+            "minute": self.minute_of(parse_time(poll["opened_at"]).timestamp()) if poll["opened_at"] else None,
+            "total": total,
+            "present": len(self.records),
+            "results": [{"option": o, "count": counts[o], "percent": percent(o)} for o in poll["options"]],
+            "accuracy_percent": percent(poll["correct_answer"]) if poll["correct_answer"] and total else None,
+        }
+
+    def minute_of(self, timestamp: float) -> int:
+        """כמה דקות עברו מפתיחת השיעור."""
+        return max(0, int((timestamp - parse_time(self.session.opened_at).timestamp()) // 60))
 
     # ---------- נוכחות ופעילות ----------
     def activity_of(self, student_id: str) -> dict:

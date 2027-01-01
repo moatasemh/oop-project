@@ -292,6 +292,20 @@ async def create_poll(session: OwnedSession, facade: Facade, question: str = For
     return await facade.create_poll(session.id, question, options.split(","))
 
 
+class QuickPollBody(BaseModel):
+    template: str
+
+
+@app.post("/api/sessions/{session_id}/polls/quick", status_code=201)
+async def create_quick_poll(body: QuickPollBody, session: OwnedSession, facade: Facade):
+    return await facade.create_quick_poll(session.id, body.template)
+
+
+@app.post("/api/sessions/{session_id}/polls/{poll_id}/close")
+async def close_poll(poll_id: str, session: OwnedSession, facade: Facade, correct_answer: str = Form("")):
+    return await facade.close_poll(session.id, poll_id, correct_answer)
+
+
 @app.get("/api/polls/{poll_id}/results")
 async def get_poll_results(poll_id: str, lecturer: CurrentLecturer, facade: Facade):
     return {"results": await facade.get_poll_results(lecturer.id, poll_id)}
@@ -392,10 +406,10 @@ async def vote(
     facade: Facade,
     session_id: str = Form(...),
     poll_id: str = Form(...),
-    student_id: str = Form(...),
+    student_token: str = Form(...),
     answer: str = Form(...),
 ):
-    return await facade.vote_in_poll(session_id, poll_id, student_id, answer)
+    return await facade.vote_in_poll(session_id, poll_id, student_token, answer)
 
 
 @app.get("/api/student/repos/compare")
