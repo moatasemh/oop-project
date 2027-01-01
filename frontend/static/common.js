@@ -13,6 +13,13 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+function svgEl(tag, attributes = {}, ...children) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  node.append(...children);
+  return node;
+}
+
 const $ = id => document.getElementById(id);
 
 function show(id, visible = true) { $(id).hidden = !visible; }
@@ -26,7 +33,7 @@ function toForm(fields) {
 }
 
 class ApiError extends Error {
-  constructor(message, status) { super(message); this.status = status; }
+  constructor(message, status, retryAfter = 0) { super(message); this.status = status; this.retryAfter = retryAfter; }
   // תקלת רשת או עומס: יש טעם לנסות שוב. קוד שגוי למשל הוא סופי.
   get isTransient() { return this.status === 0 || this.status === 429 || this.status >= 500; }
 }
@@ -38,7 +45,7 @@ async function request(url, options = {}) {
   if (res.ok) return res;
   const body = await res.json().catch(() => ({}));
   const detail = typeof body.detail === 'string' ? body.detail : `שגיאת שרת (${res.status})`;
-  throw new ApiError(detail, res.status);
+  throw new ApiError(detail, res.status, Number(res.headers.get('Retry-After')) || 0);
 }
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -102,11 +109,6 @@ const SYMBOL_POINTS = {
 };
 
 function symbolSvg({ shape, color }) {
-  const svgEl = (tag, attributes) => {
-    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
-    for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
-    return node;
-  };
   const svg = svgEl('svg', { viewBox: '0 0 100 100', 'aria-hidden': 'true' });
   svg.append(shape === 'circle'
     ? svgEl('circle', { cx: 50, cy: 50, r: 46, fill: color })

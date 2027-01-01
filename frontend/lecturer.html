@@ -8,7 +8,13 @@
   <link rel="stylesheet" href="/static/app.css">
   <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js" defer></script>
   <script src="/static/common.js" defer></script>
+  <script src="/static/charts.js" defer></script>
+  <script src="/static/lecturer-core.js" defer></script>
   <script src="/static/lecturer-trust.js" defer></script>
+  <script src="/static/lecturer-polls.js" defer></script>
+  <script src="/static/lecturer-confusion.js" defer></script>
+  <script src="/static/lecturer-feedback.js" defer></script>
+  <script src="/static/lecturer-course.js" defer></script>
   <script src="/static/lecturer.js" defer></script>
 </head>
 <body>
@@ -52,7 +58,10 @@
       <div class="bar">
         <label for="course-select"><strong>קורס</strong></label>
         <select id="course-select"></select>
-        <button type="button" id="new-course-btn" class="outline">קורס חדש</button>
+        <div class="actions">
+          <button type="button" id="settings-btn" class="secondary outline" hidden>הגדרות קורס</button>
+          <button type="button" id="new-course-btn" class="outline">קורס חדש</button>
+        </div>
       </div>
 
       <div id="course-panel" hidden>
@@ -82,6 +91,46 @@
     </article>
 
     <div id="session-view" hidden>
+      <section id="live-bar" aria-label="סקרים בלחיצה אחת">
+        <div class="bar">
+          <div><strong>סקר בלחיצה אחת</strong> <span id="live-alert" class="chip bad" hidden></span></div>
+          <div class="actions">
+            <button type="button" data-template="understood">הבנתי / איבדתי</button>
+            <button type="button" data-template="board_abcd">לוח א-ד</button>
+            <button type="button" data-template="pace">קצב השיעור</button>
+            <button type="button" id="poll-custom" class="outline">סקר מותאם</button>
+          </div>
+        </div>
+        <form id="poll-form" class="grid" hidden>
+          <input type="text" id="poll-question" placeholder="שאלת הסקר" aria-label="שאלת הסקר" required>
+          <input type="text" id="poll-options" placeholder="אפשרויות, מופרדות בפסיק" aria-label="אפשרויות הסקר" required>
+          <button type="submit">שלח לכיתה</button>
+        </form>
+        <div id="poll-results" hidden>
+          <div class="bar">
+            <div><strong id="poll-heading"></strong> <small id="poll-status" class="muted" role="status"></small></div>
+            <button type="button" id="poll-close" class="small secondary">סגור סקר</button>
+          </div>
+          <div id="poll-bars"></div>
+          <details id="poll-voters">
+            <summary>מי ענה מה (השמות יופיעו על המסך)</summary>
+            <ul id="poll-voters-list"></ul>
+          </details>
+        </div>
+      </section>
+
+      <article>
+        <header><h4>מד בלבול חי</h4></header>
+        <div id="confusion-meter" class="meter">
+          <span id="confusion-percent"></span>
+          <div>
+            <strong id="confusion-label" role="status"></strong>
+            <p id="confusion-count" class="muted"></p>
+          </div>
+        </div>
+        <div id="confusion-chart"></div>
+      </article>
+
       <article>
         <header class="bar">
           <h3 id="session-heading"></h3>
@@ -112,7 +161,7 @@
         <footer class="bar">
           <form id="close-form" class="actions">
             <input type="number" id="final-headcount" min="0" placeholder="כמות נוכחים סופית" aria-label="כמות נוכחים סופית">
-            <button type="submit" class="contrast">סגור רישום</button>
+            <button type="submit" class="contrast" title="סוגר את הרישום והסקרים, ושולח את כרטיס המשוב לכל הטלפונים">סיים שיעור ושלח משוב</button>
           </form>
           <div class="actions">
             <button type="button" id="export-xlsx" class="outline">ייצוא Excel</button>
@@ -171,23 +220,8 @@
       </article>
 
       <article>
-        <h4>שאלות וסקרים</h4>
+        <h4>שאלות סטודנטים</h4>
         <div id="messages" tabindex="0" aria-label="שאלות סטודנטים" aria-live="polite"></div>
-        <form id="poll-form" class="grid">
-          <input type="text" id="poll-question" placeholder="שאלת הסקר" aria-label="שאלת הסקר" required>
-          <input type="text" id="poll-options" placeholder="אפשרויות, מופרדות בפסיק" aria-label="אפשרויות הסקר" required>
-          <button type="submit">צור סקר</button>
-        </form>
-        <div id="poll-results" hidden>
-          <h6 id="poll-heading"></h6>
-          <p id="poll-tally"></p>
-          <div class="scroll-x">
-            <table>
-              <thead><tr><th>סטודנט</th><th>תשובה</th></tr></thead>
-              <tbody id="poll-tbody"></tbody>
-            </table>
-          </div>
-        </div>
         <hr>
         <h5>סיכום שיעור (AI)</h5>
         <form id="summary-form" class="grid">
@@ -206,6 +240,54 @@
         </div>
       </article>
     </div>
+
+    <article id="feedback-panel" hidden>
+      <header><h4>משוב ומגמות</h4></header>
+
+      <section id="session-feedback" hidden>
+        <div class="bar">
+          <h5 id="feedback-heading"></h5>
+          <small id="feedback-count" class="muted"></small>
+        </div>
+        <p id="feedback-empty" class="notice">עדיין אין משובים. הכרטיס נשלח לטלפונים כשהשיעור מסתיים.</p>
+        <div id="feedback-cards" class="cards" hidden>
+          <div class="card"><h6>בהירות</h6><p><span id="clarity-stars" aria-hidden="true"></span> <span id="clarity-value"></span></p></div>
+          <div class="card"><h6>קצב</h6><div id="pace-bars"></div></div>
+          <div class="card"><h6>תגיות</h6><div id="tag-bars"></div></div>
+          <div class="card" id="comments-card"><h6>הערות אנונימיות</h6><ul id="comments-list"></ul></div>
+        </div>
+        <div id="poll-summary" hidden>
+          <h6>סקרים ושיאי בלבול</h6>
+          <ul id="poll-summary-list"></ul>
+        </div>
+        <button type="button" id="brief-btn" class="big"></button>
+        <div id="brief-result" class="card" hidden>
+          <h5 id="brief-headline"></h5>
+          <h6>מה קרה בשיעור</h6>
+          <ul id="brief-findings"></ul>
+          <h6>מה כדאי לעשות בשיעור הבא</h6>
+          <ol id="brief-recommendations"></ol>
+          <small id="brief-source" class="muted"></small>
+        </div>
+        <hr>
+      </section>
+
+      <h5>מגמות בקורס</h5>
+      <p id="trends-empty" class="muted">המגמות יופיעו אחרי השיעור הראשון.</p>
+      <div id="trends" hidden>
+        <div id="trend-charts" class="cards"></div>
+        <div id="trend-tags"></div>
+        <details>
+          <summary>הצג כטבלה</summary>
+          <div class="scroll-x">
+            <table>
+              <thead><tr><th>שיעור</th><th>תאריך</th><th>נוכחים</th><th>90% נרשמו תוך</th><th>בהירות (משובים)</th><th>שיא בלבול</th></tr></thead>
+              <tbody id="trends-tbody"></tbody>
+            </table>
+          </div>
+        </details>
+      </div>
+    </article>
 
     <article id="repos-panel" hidden>
       <header>
@@ -237,6 +319,38 @@
     <p id="overlay-seconds" role="timer"></p>
     <p id="overlay-counts" role="status"></p>
     <button type="button" id="overlay-close" hidden>סגור</button>
+  </dialog>
+
+  <!-- ===== הגדרות ומחיקה של קורס ===== -->
+  <dialog id="settings-dialog">
+    <article>
+      <h3>הגדרות קורס</h3>
+      <form id="settings-form">
+        <label for="settings-name">שם הקורס</label>
+        <input type="text" id="settings-name" maxlength="200" required>
+        <label for="settings-code">קוד קורס</label>
+        <input type="text" id="settings-code" maxlength="50">
+        <label for="settings-mode">מצב אבטחה</label>
+        <select id="settings-mode">
+          <option value="strict">מחמיר</option>
+          <option value="balanced">מאוזן</option>
+          <option value="fast">מהיר</option>
+        </select>
+        <label><input type="checkbox" id="settings-privacy"> הגנת פרטיות: מזהה מכשיר שונה בכל קורס</label>
+        <small>שינוי ההגדרה מאפס את ההיכרות עם מכשירים משיעורים קודמים. עדיף לשנות בין שיעורים.</small>
+        <label><input type="checkbox" id="settings-open"> רישום פתוח: גם מי שאינו ברשימה יכול להירשם</label>
+        <p id="settings-error" class="notice bad" role="alert" hidden></p>
+        <footer class="actions">
+          <button type="submit">שמור</button>
+          <button type="button" id="settings-cancel" class="secondary">ביטול</button>
+          <button type="button" id="delete-btn" class="danger outline">מחק קורס</button>
+        </footer>
+      </form>
+      <div id="delete-confirm" class="notice bad" hidden>
+        <p id="delete-text"></p>
+        <button type="button" id="delete-final" class="danger">כן, מחק לצמיתות</button>
+      </div>
+    </article>
   </dialog>
 
   <!-- ===== יצירת קורס ===== -->
