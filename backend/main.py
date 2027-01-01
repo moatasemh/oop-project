@@ -19,7 +19,7 @@ from models.exceptions import (
     ConflictError, DomainError, ExternalServiceError, InvalidCredentialsError, RateLimitedError,
     ResourceNotFoundError, StaleQrError,
 )
-from settings import FRONTEND_DIR
+from settings import DEMO_VIDEO, FRONTEND_DIR
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -118,12 +118,23 @@ OwnedSession = Annotated[ClassSession, Depends(get_owned_session)]
 # דפים
 # ==========================================
 @app.get("/", include_in_schema=False)
+def serve_landing_page(): return FileResponse(FRONTEND_DIR / "landing.html")
+
+
 @app.get("/lecturer", include_in_schema=False)
 def serve_lecturer_dashboard(): return FileResponse(FRONTEND_DIR / "lecturer.html")
 
 
 @app.get("/student", include_in_schema=False)
 def serve_student_portal(): return FileResponse(FRONTEND_DIR / "student.html")
+
+
+@app.api_route("/demo/walkthrough.mp4", methods=["GET", "HEAD"], include_in_schema=False)
+def serve_demo_video():
+    """רק הקובץ הזה: demo_assets מכילה גם רשימות סטודנטים, ולכן התיקייה עצמה אינה מוגשת."""
+    if not DEMO_VIDEO.is_file():
+        return Response(status_code=404)
+    return FileResponse(DEMO_VIDEO, media_type="video/mp4")
 
 
 @app.get("/api/health")

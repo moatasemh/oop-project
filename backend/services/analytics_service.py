@@ -3,7 +3,7 @@ import time
 from collections import Counter, defaultdict
 
 from interfaces.repository import IDataRepository
-from models.domain import AttendanceRecord, ClassSession, SessionStatus
+from models.domain import AttendanceRecord, ClassSession, SessionStatus, VerificationLevel
 from repositories.query import equals
 from services.live_session import checkin_seconds
 from services.write_queue import WriteQueue
@@ -79,12 +79,22 @@ class AnalyticsService:
             return self._stats
 
     def _count_usage(self) -> dict:
-        closed = self._repo.get_records("sessions", equals(status=SessionStatus.CLOSED.value))
-        speeds = [s["checkin_seconds"] for s in closed if s.get("checkin_seconds")]
+        sessions = self._repo.get_records("sessions")
+        speeds = [
+            s["checkin_seconds"] for s in sessions
+            if s.get("status") == SessionStatus.CLOSED.value and s.get("checkin_seconds")
+        ]
+        checkins = self._repo.count_records("attendance")
+        # מאומת: כל רישום, מלבד מי שנכשל באתגר החי או לא ענה לו
+        rejected = self._repo.count_records(
+            "attendance", equals(verification_level=VerificationLevel.FLAGGED_UNVERIFIED.value)
+        )
         return {
             "total_lecturers": self._repo.count_records("lecturers"),
+            "active_lecturers": len({s.get("lecturer_id") for s in sessions}),
             "total_courses": self._repo.count_records("courses"),
-            "total_sessions": self._repo.count_records("sessions"),
-            "total_checkins": self._repo.count_records("attendance"),
+            "total_sessions": len(sessions),
+            "total_checkins": checkins,
+            "verified_checkins": checkins - rejected,
             "avg_checkin_seconds": round(sum(speeds) / len(speeds), 1) if speeds else None,
         }

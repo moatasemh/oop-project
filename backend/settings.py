@@ -22,6 +22,8 @@ def _asset_dir(name: str) -> Path:
 
 FRONTEND_DIR = _asset_dir("frontend")
 DEMO_ROSTER_CSV = _asset_dir("demo_assets") / "students.csv"
+# לא חובה: כשהקובץ קיים, דף הבית מציג אותו במקום הסטוריבורד
+DEMO_VIDEO = _asset_dir("demo_assets") / "demo_walkthrough.mp4"
 UPLOADS_DIR = BACKEND_DIR / "uploads"
 
 

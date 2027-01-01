@@ -546,8 +546,8 @@ def test_public_stats_are_anonymous_and_cached(client, alice, bob, repo, monkeyp
     alice.post(f"/api/sessions/{session['id']}/close")
     repo.update_record("sessions", session["id"], {"checkin_seconds": 12.5})
     stats = client.get("/api/stats/public").json()
-    assert stats == {"total_lecturers": 2, "total_courses": 2, "total_sessions": 2, "total_checkins": 2,
-                     "avg_checkin_seconds": 12.5}
+    assert stats == {"total_lecturers": 2, "active_lecturers": 2, "total_courses": 2, "total_sessions": 2,
+                     "total_checkins": 2, "verified_checkins": 2, "avg_checkin_seconds": 12.5}
     monkeypatch.setattr(repo, "get_records", lambda *_: pytest.fail("the public endpoint must not scan on every request"))
     assert client.get("/api/stats/public").json() == stats
 

@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ClassPulse — נוכחות Zero-Trust, סקרים חיים ומשוב AI לכיתה</title>
+  <meta name="description" content="נוכחות מאומתת בפחות מ-30 שניות, סקרים חיים ומשוב AI לכיתה. קוד פתוח, להתקנה עצמית.">
+  <link rel="stylesheet" href="/static/landing.css">
+  <script src="/static/common.js" defer></script>
+  <script src="/static/landing.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/">Class<span>Pulse</span></a>
+    <nav aria-label="ניווט בדף">
+      <a href="#how">איך זה עובד</a>
+      <a href="#trust">מניעת רמאות</a>
+      <a href="#self-host">התקנה עצמית</a>
+      <a class="nav-cta" href="/sandbox">נסו עכשיו</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero" aria-labelledby="hero-title">
+      <h1 id="hero-title">ClassPulse — נוכחות <span>Zero-Trust</span> בפחות <span>מ-30</span> שניות, סקרים חיים ומשוב AI לכיתה חכמה</h1>
+      <p class="lead">הסטודנטים סורקים קוד QR שמתחלף כל 4 שניות, בלי אפליקציה ובלי הרשמה. המרצה רואה מי באמת בכיתה, מי איבד את החוט, ומה כדאי לחזור עליו בשיעור הבא.</p>
+      <div class="cta-row">
+        <a class="cta primary" href="/sandbox">נסה עכשיו במצב הדגמה (Sandbox)</a>
+        <a class="cta" href="/lecturer">כניסת מרצים (פתיחת קורסים חינם)</a>
+        <a class="cta ghost" href="/student">כניסת סטודנטים</a>
+      </div>
+      <p class="hint">ההדגמה רצה על מסך אחד, בלי הרשמה ובלי טלפון שני.</p>
+    </section>
+
+    <section class="metrics" aria-label="נתוני שימוש חיים">
+      <div class="metric"><strong id="stat-lecturers">–</strong><span>מרצים פעילים</span></div>
+      <div class="metric"><strong id="stat-courses">–</strong><span>קורסים</span></div>
+      <div class="metric"><strong id="stat-sessions">–</strong><span>שיעורים</span></div>
+      <div class="metric"><strong id="stat-checkins">–</strong><span>נוכחויות מאומתות</span></div>
+      <div class="metric"><strong id="stat-speed">–</strong><span>שניות לרישום כיתה (ממוצע)</span></div>
+    </section>
+    <p id="stats-note" class="hint center" role="status">נתוני השרת הזה, מתעדכנים כל כמה דקות.</p>
+
+    <section id="how" aria-labelledby="how-title">
+      <h2 id="how-title">איך זה עובד</h2>
+      <div class="tracks">
+        <article class="track-card">
+          <h3>למרצים</h3>
+          <ol class="steps">
+            <li><strong>פותחים קורס</strong><span>נרשמים, יוצרים קורס ומעלים רשימת סטודנטים מקובץ CSV.</span></li>
+            <li><strong>מקרינים QR מתחלף</strong><span>לחיצה אחת פותחת שיעור. צילום מסך שנשלח בוואטסאפ פג תוך שניות.</span></li>
+            <li><strong>מלמדים, ובודקים בלחיצה</strong><span>סקרים בלחיצה אחת, מד בלבול אנונימי, אתגר 7 שניות לחשודים, ותדריך AI לשיעור הבא.</span></li>
+          </ol>
+        </article>
+        <article class="track-card">
+          <h3>לסטודנטים</h3>
+          <ol class="steps">
+            <li><strong>סורקים פעם אחת</strong><span>מצלמת הטלפון פותחת את הדף, בוחרים שם מהרשימה ומאשרים.</span></li>
+            <li><strong>בפעם הבאה: נגיעה אחת</strong><span>הטלפון זוכר אתכם לפי קורס, ואישור נוכחות לוקח פחות מ-2 שניות.</span></li>
+            <li><strong>משתתפים מהכיסא</strong><span>עונים לסקרים, לוחצים "איבדתי אותך" בלי להזדהות, ושולחים משוב אנונימי בסוף.</span></li>
+          </ol>
+        </article>
+      </div>
+
+      <div id="demo-video" class="video-card" data-video-url="">
+        <h3>הדגמה ב-60 שניות</h3>
+        <div id="video-slot" hidden></div>
+        <div id="storyboard">
+          <ol class="frames">
+            <li class="frame active">
+              <div class="art art-qr" aria-hidden="true"><span></span></div>
+              <h4>1. המרצה מקרין</h4>
+              <p>קוד QR וקוד כיתתי על המסך. הקוד מתחלף כל 4 שניות.</p>
+            </li>
+            <li class="frame">
+              <div class="art art-phone" aria-hidden="true"><span>✓</span></div>
+              <h4>2. הסטודנטים נרשמים</h4>
+              <p>כל הכיתה יחד, והמונה אצל המרצה רץ בזמן אמת.</p>
+            </li>
+            <li class="frame">
+              <div class="art art-bars" aria-hidden="true"><span></span><span></span><span></span></div>
+              <h4>3. בודקים הבנה</h4>
+              <p>סקר בלחיצה אחת, ומד בלבול שמאדים כשרבע מהכיתה אבדה.</p>
+            </li>
+            <li class="frame">
+              <div class="art art-shield" aria-hidden="true"><span>▲</span></div>
+              <h4>4. תופסים פער</h4>
+              <p>נרשמו יותר ממה שיש בכיתה? החשודים מקבלים אתגר של 7 שניות.</p>
+            </li>
+          </ol>
+          <div class="player">
+            <button type="button" id="story-prev" aria-label="השלב הקודם">›</button>
+            <button type="button" id="story-play" aria-pressed="false">נגן</button>
+            <button type="button" id="story-next" aria-label="השלב הבא">‹</button>
+            <a id="video-link" rel="noopener noreferrer" target="_blank" hidden>צפייה בסרטון</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="trust" aria-labelledby="trust-title">
+      <h2 id="trust-title">שקיפות מלאה: איך נתפסים רמאים</h2>
+      <div class="trust-card">
+        <ol class="layers">
+          <li><strong>QR מתחלף</strong><span>קוד ישן או מוקלד נחשד, ובמצב מחמיר נדחה.</span></li>
+          <li><strong>טביעת מכשיר</strong><span>טלפון אחד שרושם כמה חברים, גם בגלישה פרטית.</span></li>
+          <li><strong>רשת הכיתה</strong><span>מי שנרשם מרשת אחרת מזו של רוב הכיתה.</span></li>
+          <li><strong>נוכחות והשתתפות</strong><span>מי שנעלם מיד אחרי הרישום מאבד אמון, ומי שמשתתף מחזיר אותו.</span></li>
+          <li><strong>ספירת ראשים ואתגר חי</strong><span>פער מול הספירה שולח לחשודים סמל שרואים רק על המקרן.</span></li>
+        </ol>
+        <div class="benchmark">
+          <h3>מדידת Red-Team</h3>
+          <p>כיתה מדומה של <strong>40 סטודנטים אמיתיים ו-10 רמאים</strong> (שיתוף מכשיר, צילום מסך מהבית, ויציאה אחרי הרישום), בחמש הרצות:</p>
+          <div class="score">
+            <div><strong>100%</strong><span>מהרמאים זוהו אחרי האתגר (Recall)</span></div>
+            <div><strong>0%</strong><span>אזעקות שווא על סטודנטים אמיתיים (FPR)</span></div>
+          </div>
+          <p class="hint">לפני האתגר זוהו 70%–100%. זו הדמיה, לא מדידה בכיתה אמיתית: ציון נמוך הוא סיבה לבדוק, לא הוכחה.</p>
+          <p class="hint">פרטיות: כתובות IP לא נשמרות, וטביעות מכשיר ורשת נשמרות רק כגיבוב.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="self-host" aria-labelledby="host-title">
+      <h2 id="host-title">קוד פתוח, ועל השרת שלכם</h2>
+      <p class="lead">למרצים ולצוותי IT שרוצים את הנתונים אצלם: Docker אחד, ופחות מדקה עבודה.</p>
+      <div class="code-block">
+        <pre dir="ltr"><code>git clone https://github.com/moatasemh/oop-project.git
+cd oop-project
+cp .env.example .env</code></pre>
+        <button type="button" class="copy">העתק</button>
+      </div>
+      <p class="hint">לפני שסטודנטים אמיתיים משתמשים: קבעו ב-<code dir="ltr">.env</code> ערכי <code dir="ltr">JWT_SECRET</code> ו-<code dir="ltr">PB_ADMIN_PASSWORD</code> משלכם, ו-<code dir="ltr">SEED_DEMO=false</code>.</p>
+      <div class="code-block">
+        <pre dir="ltr"><code>docker compose up -d --build</code></pre>
+        <button type="button" class="copy">העתק</button>
+      </div>
+      <p class="hint">המערכת עולה בכתובת <code dir="ltr">http://localhost:8080</code>. <a href="https://github.com/moatasemh/oop-project" rel="noopener noreferrer" target="_blank">הקוד ב-GitHub</a></p>
+    </section>
+  </main>
+
+  <footer class="bottom">
+    <p>ClassPulse · פרויקט הנדסת תוכנה, אוניברסיטת אריאל</p>
+    <div class="cta-row">
+      <a class="cta primary" href="/sandbox">מצב הדגמה</a>
+      <a class="cta" href="/lecturer">מרצים</a>
+      <a class="cta ghost" href="/student">סטודנטים</a>
+    </div>
+  </footer>
+</body>
+</html>
