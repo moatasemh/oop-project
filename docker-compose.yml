@@ -26,6 +26,8 @@ services:
       - ./tunnel_logs:/shared:ro
     depends_on:
       - pocketbase
+    # Longer than the 30s write-queue flush, so Docker does not kill it with check-ins unsaved
+    stop_grace_period: 45s
     restart: unless-stopped
 
   proxy:
@@ -37,7 +39,6 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile
     depends_on:
       - backend
-      - pocketbase
 
   tunnel:
     image: cloudflare/cloudflared:latest

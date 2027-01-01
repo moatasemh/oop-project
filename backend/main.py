@@ -1,289 +1,418 @@
-import os
-import traceback
-import time
-import requests
-import csv
-import io
-from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from factory import SystemFactory
-from services.ai_service import AIService
-from services import job_store
-from models.exceptions import (
-    DomainError, ExternalServiceError, InvalidCredentialsError, ResourceNotFoundError, SessionClosedError,
-)
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from typing import Annotated, Literal
 from urllib.parse import quote
 
-print("==================================================")
-print("🚀 !!! NEW MAIN.PY IS RUNNING !!! 🚀")
-print("==================================================")
+from fastapi import Depends, FastAPI, File, Form, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
-def bootstrap_database():
-    pb_url = os.getenv("POCKETBASE_URL", "http://pocketbase:8090")
-    email = os.getenv("PB_ADMIN_EMAIL", "admin@example.com")
-    password = os.getenv("PB_ADMIN_PASSWORD", "1234567890")
+from facade import SmartClassFacade
+from factory import SystemFactory
+from models.domain import ClassSession, Course, Lecturer
+from models.exceptions import (
+    ConflictError, DomainError, ExternalServiceError, InvalidCredentialsError, ResourceNotFoundError,
+)
+from settings import FRONTEND_DIR
 
-    print("⏳ ממתין ל-PocketBase...")
-    for _ in range(10):
-        try:
-            requests.get(f"{pb_url}/api/health", timeout=2)
-            break
-        except requests.exceptions.RequestException:
-            time.sleep(2)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logger = logging.getLogger(__name__)
 
-    print("🔐 מנסה להתחבר כמנהל...")
-    auth_res = requests.post(f"{pb_url}/api/collections/_superusers/auth-with-password", json={"identity": email, "password": password})
-    if auth_res.status_code != 200:
-        print("⚠️ לא ניתן להתחבר לאדמין. ממשיך בכל זאת...")
-        return
+QR_LIBRARY = "https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"
+PICO_CSS = "https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css"
+SECURITY_HEADERS = {
+    # גם אם קלט של סטודנט יוזרק לדף, הדפדפן לא יריץ אותו: מותרים רק קבצי הסקריפט שלנו
+    "Content-Security-Policy": (
+        f"default-src 'self'; script-src 'self' {QR_LIBRARY}; style-src 'self' 'unsafe-inline' {PICO_CSS}; "
+        "img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    # כתובת הסטודנט מכילה את הקוד הכיתתי, ואסור שתדלוף ל-CDN
+    "Referrer-Policy": "no-referrer",
+}
+API_DOCS_PATHS = {"/docs", "/redoc"}  # הדפים של FastAPI טוענים סקריפטים מ-CDN ואינם מציגים נתונים
+WS_AUTH_TIMEOUT_S = 10
+WS_UNAUTHORIZED, WS_NOT_FOUND, WS_TRY_AGAIN = 4401, 4404, 1013
 
-    token = auth_res.json()["token"]
-    headers = {"Authorization": f"Bearer {token}"}
 
-    collections = {
-        "students": [
-            {"name": "name", "type": "text", "required": True},
-            {"name": "email", "type": "text", "required": False},
-            {"name": "group", "type": "text", "required": False}
-        ],
-        "sessions": [
-            {"name": "title", "type": "text", "required": True},
-            {"name": "class_code", "type": "text", "required": True},
-            {"name": "status", "type": "text", "required": True},
-            {"name": "ai_headcount", "type": "number", "required": False},
-            {"name": "final_headcount", "type": "number", "required": False}
-        ],
-        "attendance": [
-            {"name": "session_id", "type": "text", "required": True},
-            {"name": "student_id", "type": "text", "required": True},
-            {"name": "student_name", "type": "text", "required": True},
-            {"name": "status", "type": "text", "required": True},
-            {"name": "verification_level", "type": "text", "required": True}
-        ],
-        "messages": [
-            {"name": "session_id", "type": "text", "required": True},
-            {"name": "student_id", "type": "text", "required": True},
-            {"name": "student_name", "type": "text", "required": True},
-            {"name": "text", "type": "text", "required": True},
-            {"name": "status", "type": "text", "required": False}
-        ],
-        "polls": [
-            {"name": "session_id", "type": "text", "required": True},
-            {"name": "question", "type": "text", "required": True},
-            {"name": "options", "type": "json", "required": True},
-            {"name": "status", "type": "text", "required": True}
-        ],
-        "poll_votes": [
-            {"name": "poll_id", "type": "text", "required": True},
-            {"name": "student_id", "type": "text", "required": True},
-            {"name": "student_name", "type": "text", "required": False},
-            {"name": "answer", "type": "text", "required": True}
-        ],
-        "summaries": [
-            {"name": "session_id", "type": "text", "required": True},
-            {"name": "content", "type": "text", "required": True}
-        ],
-        "homework_reviews": [
-            {"name": "student_name", "type": "text", "required": True},
-            {"name": "repo_url", "type": "text", "required": True},
-            {"name": "feedback", "type": "text", "required": True}
-        ],
-        "repos": [
-            {"name": "student_name", "type": "text", "required": False},
-            {"name": "repo_url", "type": "text", "required": True}
-        ],
-    }
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.facade = await asyncio.to_thread(app.state.facade_builder)
+    yield
+    await app.state.facade.shutdown()
 
-    for col_name, schema in collections.items():
-        res = requests.get(f"{pb_url}/api/collections/{col_name}", headers=headers)
-        if res.status_code == 404:
-            print(f"🔨 יוצר טבלה חדשה: {col_name}...")
-            payload = {
-                "name": col_name,
-                "type": "base",
-                "fields": schema,
-                "listRule": "", "viewRule": "", "createRule": "", "updateRule": "", "deleteRule": ""
-            }
-            create_res = requests.post(f"{pb_url}/api/collections", headers=headers, json=payload)
-            if create_res.status_code == 200:
-                print(f"✅ טבלה {col_name} נוצרה.")
-            else:
-                print(f"❌ שגיאה ביצירת {col_name}: {create_res.text}")
-        else:
-            print(f"✅ טבלה {col_name} כבר קיימת.")
 
-bootstrap_database()
+app = FastAPI(title="Smart Class Teaching Tool API", lifespan=lifespan)
+app.state.facade_builder = SystemFactory.bootstrap  # הבדיקות מחליפות אותו במערכת מעל מסד נתונים בזיכרון
+app.mount("/static", StaticFiles(directory=FRONTEND_DIR / "static", check_dir=False), name="static")
 
-app = FastAPI(title="Smart Class Teaching Tool API")
-facade = SystemFactory.bootstrap()
-ai_service = AIService()
 
-@app.post("/api/auth/login")
-def lecturer_login(email: str = Form(...), password: str = Form(...)):
-    pb_url = os.getenv("POCKETBASE_URL", "http://pocketbase:8090")
-    auth_res = requests.post(f"{pb_url}/api/collections/_superusers/auth-with-password", json={"identity": email, "password": password})
-    if auth_res.status_code == 200:
-        return {"token": auth_res.json()["token"]}
-    raise InvalidCredentialsError("פרטי התחברות שגויים.")
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path not in API_DOCS_PATHS:
+        response.headers.update(SECURITY_HEADERS)
+    response.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api/") else "no-cache"
+    return response
 
-@app.post("/api/auth/signup")
-def lecturer_signup(email: str = Form(...), password: str = Form(...), old_password: str = Form("")):
-    pb_url = os.getenv("POCKETBASE_URL", "http://pocketbase:8090")
-    auth_res = requests.post(f"{pb_url}/api/collections/_superusers/auth-with-password", json={"identity": email, "password": password})
-    if auth_res.status_code == 200:
-        return {"token": auth_res.json()["token"], "status": "logged_in"}
-    create_res = requests.post(f"{pb_url}/api/collections/_superusers/records", json={"email": email, "password": password, "passwordConfirm": password})
-    if create_res.status_code == 200:
-        auth_res = requests.post(f"{pb_url}/api/collections/_superusers/auth-with-password", json={"identity": email, "password": password})
-        return {"token": auth_res.json()["token"], "status": "created"}
-    raise InvalidCredentialsError("המשתמש קיים. יש להזין סיסמה ישנה.")
-
-@app.get("/")
-def serve_login_page(): return FileResponse("/app/frontend/login.html")
-
-@app.get("/student")
-def serve_student_portal(): return FileResponse("/app/frontend/index.html")
-
-@app.get("/lecturer")
-def serve_lecturer_dashboard(): return FileResponse("/app/frontend/lecturer.html")
 
 @app.exception_handler(DomainError)
 async def domain_exception_handler(request: Request, exc: DomainError):
-    traceback.print_exc()
     status_code = 400
     if isinstance(exc, InvalidCredentialsError): status_code = 401
     elif isinstance(exc, ResourceNotFoundError): status_code = 404
-    elif isinstance(exc, ExternalServiceError): status_code = 502
-    elif isinstance(exc, SessionClosedError): status_code = 400
+    elif isinstance(exc, ConflictError): status_code = 409
+    elif isinstance(exc, ExternalServiceError):
+        status_code = 502
+        logger.error("%s %s failed", request.method, request.url.path, exc_info=exc)
     return JSONResponse(status_code=status_code, content={"detail": str(exc)})
 
+
+# ==========================================
+# הרשאות
+# ==========================================
+bearer = HTTPBearer(auto_error=False)
+
+
+def get_facade(request: Request) -> SmartClassFacade:
+    return request.app.state.facade
+
+
+Facade = Annotated[SmartClassFacade, Depends(get_facade)]
+
+
+async def get_current_lecturer(
+    facade: Facade, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]
+) -> Lecturer:
+    if credentials is None:
+        raise InvalidCredentialsError("נדרשת התחברות.")
+    return await facade.authenticate(credentials.credentials)
+
+
+CurrentLecturer = Annotated[Lecturer, Depends(get_current_lecturer)]
+
+
+async def get_owned_course(course_id: str, lecturer: CurrentLecturer, facade: Facade) -> Course:
+    return await facade.owned_course(lecturer.id, course_id)
+
+
+async def get_owned_session(session_id: str, lecturer: CurrentLecturer, facade: Facade) -> ClassSession:
+    return await facade.owned_session(lecturer.id, session_id)
+
+
+OwnedCourse = Annotated[Course, Depends(get_owned_course)]
+OwnedSession = Annotated[ClassSession, Depends(get_owned_session)]
+
+
+# ==========================================
+# דפים
+# ==========================================
+@app.get("/", include_in_schema=False)
+@app.get("/lecturer", include_in_schema=False)
+def serve_lecturer_dashboard(): return FileResponse(FRONTEND_DIR / "lecturer.html")
+
+
+@app.get("/student", include_in_schema=False)
+def serve_student_portal(): return FileResponse(FRONTEND_DIR / "student.html")
+
+
 @app.get("/api/health")
-def health_check(): return {"status": "ok"}
-
-@app.post("/api/students/seed")
-def import_students(): return facade.import_course_students()
-
-@app.get("/api/students/names")
-def list_students(): return facade.get_student_directory()
-
-@app.get("/api/sessions/active")
-def get_active_session(): return {"session": facade.get_current_session()}
-
-@app.post("/api/sessions/open")
-def open_session(title: str = Form("שיעור OOP")): return facade.start_attendance_session(title)
-
-@app.post("/api/attendance/checkin")
-def check_in(student_name: str = Form(...), class_code: str = Form(...)): return facade.register_student_attendance(student_name, class_code)
+async def health_check(): return {"status": "ok"}
 
 
-@app.post("/api/sessions/{session_id}/audit")
-async def headcount_audit(session_id: str, photo: UploadFile = File(...)):
-    image_bytes = await photo.read()
-    mime = photo.content_type or "image/jpeg"
+# ==========================================
+# התחברות מרצים
+# ==========================================
+class LoginBody(BaseModel):
+    email: str
+    password: str
 
-    # שמירת התמונה בדיסק המקומי של הפייתון
-    os.makedirs("/app/uploads", exist_ok=True)
-    with open(f"/app/uploads/{session_id}.jpg", "wb") as f:
-        f.write(image_bytes)
 
-    job_id = job_store.submit(facade.run_attendance_audit, session_id, image_bytes, mime)
-    return {"job_id": job_id, "status": "running"}
-@app.post("/api/sessions/{session_id}/override/{student_id}")
-def override_student(session_id: str, student_id: str): return facade.override_student_attendance(session_id, student_id)
+class RegisterBody(LoginBody):
+    name: str
+
+
+@app.post("/api/auth/register", status_code=201)
+async def register(body: RegisterBody, facade: Facade):
+    return await facade.register_lecturer(body.email, body.password, body.name)
+
+
+@app.post("/api/auth/login")
+async def login(body: LoginBody, facade: Facade):
+    return await facade.login_lecturer(body.email, body.password)
+
+
+@app.get("/api/auth/me")
+async def me(lecturer: CurrentLecturer): return lecturer.to_dict()
+
+
+# ==========================================
+# קורסים (מרצה)
+# ==========================================
+class CourseBody(BaseModel):
+    name: str
+    code: str = ""
+    anti_cheat_mode: str = "balanced"
+    privacy_hash_devices: bool = True
+    open_enrollment: bool = False
+
+
+class CoursePatch(BaseModel):
+    name: str | None = None
+    code: str | None = None
+    anti_cheat_mode: str | None = None
+    privacy_hash_devices: bool | None = None
+    open_enrollment: bool | None = None
+
+
+@app.get("/api/courses")
+async def list_courses(lecturer: CurrentLecturer, facade: Facade):
+    return {"courses": await facade.list_courses(lecturer.id)}
+
+
+@app.post("/api/courses", status_code=201)
+async def create_course(body: CourseBody, lecturer: CurrentLecturer, facade: Facade):
+    return await facade.create_course(lecturer.id, body.model_dump())
+
+
+@app.get("/api/courses/{course_id}")
+async def get_course(course: OwnedCourse): return course.to_dict()
+
+
+@app.patch("/api/courses/{course_id}")
+async def update_course(body: CoursePatch, course: OwnedCourse, facade: Facade):
+    return await facade.update_course(course, body.model_dump(exclude_none=True))
+
+
+@app.delete("/api/courses/{course_id}", status_code=204)
+async def delete_course(course: OwnedCourse, facade: Facade):
+    await facade.delete_course(course)
+
+
+@app.post("/api/courses/{course_id}/roster")
+async def upload_roster(course: OwnedCourse, facade: Facade, file: UploadFile = File(...)):
+    return await facade.import_roster(course, await file.read())
+
+
+@app.get("/api/courses/{course_id}/roster")
+async def get_roster(course: OwnedCourse, facade: Facade):
+    return {"students": await facade.get_roster(course)}
+
+
+@app.post("/api/courses/{course_id}/sessions", status_code=201)
+async def open_session(course: OwnedCourse, facade: Facade, title: str = Form("שיעור")):
+    return await facade.open_session(course, title)
+
+
+@app.get("/api/courses/{course_id}/sessions")
+async def list_sessions(course: OwnedCourse, facade: Facade):
+    return {"sessions": await facade.list_sessions(course)}
+
+
+@app.post("/api/courses/{course_id}/review-homework")
+async def review_homework(course: OwnedCourse, facade: Facade, file: UploadFile = File(...)):
+    return await facade.review_homework(course, await file.read())
+
+
+@app.post("/api/courses/{course_id}/repos/import")
+async def import_repos(course: OwnedCourse, facade: Facade, file: UploadFile = File(...)):
+    return await facade.import_repos(course, await file.read())
+
+
+@app.get("/api/courses/{course_id}/repos/status")
+async def repos_status(course: OwnedCourse, facade: Facade):
+    return await facade.repos_status(course)
+
+
+@app.get("/api/courses/{course_id}/repos/compare")
+async def compare_repos(my_repo_url: str, course: OwnedCourse, facade: Facade):
+    return await facade.compare_repo(course, my_repo_url)
+
+
+# ==========================================
+# ניהול שיעור (מרצה)
+# ==========================================
+@app.get("/api/sessions/{session_id}/attendance")
+async def get_attendance(session: OwnedSession, facade: Facade):
+    return await facade.get_attendance(session.id)
+
 
 @app.post("/api/sessions/{session_id}/close")
-def close_session(session_id: str, final_headcount: int = Form(...)): return facade.finalize_attendance_session(session_id, final_headcount)
+async def close_session(session: OwnedSession, facade: Facade, final_headcount: int | None = Form(None, ge=0)):
+    return await facade.close_session(session.id, final_headcount)
+
+
+@app.post("/api/sessions/{session_id}/override/{student_id}")
+async def override_student(student_id: str, session: OwnedSession, facade: Facade):
+    return await facade.override_attendance(session.id, student_id)
 
 
 @app.get("/api/sessions/{session_id}/export")
-def export_attendance(session_id: str):
-    content, media_type, filename = facade.generate_attendance_report(session_id)
-
-    # קידוד שם הקובץ כך שיתמוך בעברית
-    encoded_filename = quote(filename)
-
-    return StreamingResponse(
-        iter([content]),
+async def export_attendance(session: OwnedSession, facade: Facade, format: Literal["xlsx", "csv"] = "xlsx"):
+    content, media_type, filename = await facade.export_attendance(session.id, format)
+    return Response(
+        content,
         media_type=media_type,
-        headers={
-            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"
-        }
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
     )
 
-@app.get("/api/public-url")
-def get_public_url(): return {"url": facade.get_public_tunnel_url()}
 
-@app.get("/api/jobs/{job_id}")
-def get_job(job_id: str):
-    job = job_store.get(job_id)
-    if job is None:
-        raise ResourceNotFoundError("המשימה לא נמצאה. ייתכן שהשרת הופעל מחדש.")
-    return job
+@app.post("/api/sessions/{session_id}/audit")
+async def headcount_audit(session: OwnedSession, facade: Facade, photo: UploadFile = File(...)):
+    return await facade.start_audit(
+        session.lecturer_id, session.id, await photo.read(), photo.content_type or "image/jpeg"
+    )
 
-@app.post("/api/messages")
-def post_message(session_id: str = Form(...), student_id: str = Form(...), student_name: str = Form(...), text: str = Form(...)):
-    return facade.send_student_message(session_id, student_id, student_name, text)
 
-@app.post("/api/polls")
-def create_poll(session_id: str = Form(...), question: str = Form(...), options: str = Form(...)):
-    opts = [o.strip() for o in options.split(",")]
-    return facade.create_poll(session_id, question, opts)
+@app.post("/api/sessions/{session_id}/polls", status_code=201)
+async def create_poll(session: OwnedSession, facade: Facade, question: str = Form(...), options: str = Form(...)):
+    return await facade.create_poll(session.id, question, options.split(","))
 
-@app.get("/api/polls/active")
-def get_poll(session_id: str): return {"poll": facade.get_active_poll(session_id)}
-
-@app.post("/api/polls/vote")
-def vote(poll_id: str = Form(...), student_id: str = Form(...), session_id: str = Form(...), answer: str = Form(...), student_name: str = Form(...)):
-    return facade.vote_in_poll(poll_id, student_id, session_id, answer, student_name)
 
 @app.get("/api/polls/{poll_id}/results")
-def get_poll_results(poll_id: str): return {"results": facade.get_poll_results(poll_id)}
+async def get_poll_results(poll_id: str, lecturer: CurrentLecturer, facade: Facade):
+    return {"results": await facade.get_poll_results(lecturer.id, poll_id)}
 
-def _summary_job(session_id: str, file_bytes: bytes, mime_type: str) -> dict:
-    summary = ai_service.summarize_content("", is_file=True, file_bytes=file_bytes, mime_type=mime_type)
-    facade._attendance.repo.create_record("summaries", {"session_id": session_id, "content": summary})
-    return {"summary": summary}
 
-@app.post("/api/summarize")
-async def summarize_lecture(session_id: str = Form(...), text: str = Form(""), file: UploadFile = File(None)):
+@app.post("/api/sessions/{session_id}/summarize")
+async def summarize_lecture(
+    session: OwnedSession, facade: Facade, text: str = Form(""), file: UploadFile | None = File(None)
+):
     if file is not None:
-        content = await file.read()
-        mime = file.content_type or "video/mp4"
-    else:
-        content = text.encode("utf-8")
-        mime = "text/plain"
-    if not content:
-        raise DomainError("לא סופק קובץ או טקסט לסיכום.")
-    job_id = job_store.submit(_summary_job, session_id, content, mime)
-    return {"job_id": job_id, "status": "running"}
+        return await facade.start_summary(session, await file.read(), file.content_type or "video/mp4")
+    return await facade.start_summary(session, text.encode("utf-8"), "text/plain")
 
-@app.post("/api/review-homework")
-async def review_homework(file: UploadFile = File(...)):
-    content = await file.read()
-    csv_text = content.decode("utf-8-sig")
-    reader = csv.DictReader(io.StringIO(csv_text))
-    results = []
-    for row in reader:
-        name = row.get("Email Address", "Unknown")
-        repo = row.get("Link to your Ex1 repository (@ Github)", "")
-        feedback = ai_service.review_homework(repo)
-        results.append({"name": name, "repo": repo, "feedback": feedback})
-    return {"reviews": results}
 
-# ===== פיצ'ר 5: השוואת מטלות =====
-@app.post("/api/repos/import")
-async def import_repos(file: UploadFile = File(...)):
-    content = await file.read()
-    return facade.import_repos_csv(content.decode("utf-8-sig"))
+@app.get("/api/jobs/{job_id}")
+async def get_job(job_id: str, lecturer: CurrentLecturer, facade: Facade):
+    return facade.get_job(lecturer.id, job_id)
 
-@app.get("/api/repos/compare")
-def compare_repos(my_repo_url: str):
-    return facade.compare_my_repo(my_repo_url)
 
-@app.get("/api/repos/status")
-def repos_status():
-    return facade.repos_status()
+@app.get("/api/public-url")
+def get_public_url(lecturer: CurrentLecturer, facade: Facade):
+    return {"url": facade.get_public_tunnel_url()}
+
+
+# ==========================================
+# סטודנטים (ציבורי, ללא התחברות)
+# ==========================================
+@app.get("/api/sessions/active")
+async def get_active_session(facade: Facade, session_id: str = "", course_id: str = ""):
+    return {"session": await facade.get_public_session(session_id, course_id)}
+
+
+@app.get("/api/sessions/{session_id}/names")
+async def list_student_names(session_id: str, code: str, facade: Facade):
+    return {"names": await facade.get_student_names(session_id, code)}
+
+
+@app.post("/api/attendance/checkin")
+async def check_in(
+    facade: Facade,
+    session_id: str = Form(...),
+    class_code: str = Form(...),
+    student_name: str = Form(""),
+    student_id: str = Form(""),
+    device_id: str = Form(""),
+):
+    return await facade.check_in(
+        session_id, class_code, student_name=student_name, student_id=student_id, device_id=device_id
+    )
+
+
+@app.post("/api/messages")
+async def post_message(
+    facade: Facade, session_id: str = Form(...), student_id: str = Form(...), text: str = Form(...)
+):
+    return await facade.send_student_message(session_id, student_id, text)
+
+
+@app.get("/api/polls/active")
+async def get_active_poll(session_id: str, facade: Facade):
+    return {"poll": await facade.get_active_poll(session_id)}
+
+
+@app.post("/api/polls/vote")
+async def vote(
+    facade: Facade,
+    session_id: str = Form(...),
+    poll_id: str = Form(...),
+    student_id: str = Form(...),
+    answer: str = Form(...),
+):
+    return await facade.vote_in_poll(session_id, poll_id, student_id, answer)
+
 
 @app.get("/api/student/repos/compare")
-def student_compare_repo(my_repo_url: str):
-    return facade.compare_for_student(my_repo_url)
+async def student_compare_repo(session_id: str, student_id: str, my_repo_url: str, facade: Facade):
+    return await facade.compare_repo_for_student(session_id, student_id, my_repo_url)
+
+
+# ==========================================
+# WebSockets
+# ==========================================
+@app.websocket("/ws/lecturer/{session_id}")
+async def lecturer_socket(socket: WebSocket, session_id: str):
+    """הטוקן נשלח בהודעה הראשונה ולא בכתובת, כי כתובות נשמרות בלוגים של שרתים בדרך."""
+    facade: SmartClassFacade = socket.app.state.facade
+    await socket.accept()
+    try:
+        hello = await asyncio.wait_for(socket.receive_json(), WS_AUTH_TIMEOUT_S)
+        lecturer = await facade.authenticate(str(hello["token"]))
+        await facade.owned_session(lecturer.id, session_id)
+    except WebSocketDisconnect:
+        return
+    except ResourceNotFoundError:
+        return await socket.close(WS_NOT_FOUND)
+    except ExternalServiceError:
+        return await socket.close(WS_TRY_AGAIN)
+    except (InvalidCredentialsError, asyncio.TimeoutError, ValueError, KeyError, TypeError):
+        return await socket.close(WS_UNAUTHORIZED)
+    with facade.lecturer_events(session_id) as events:
+        await _stream(socket, events, {"type": "ready"})
+
+
+@app.websocket("/ws/student/{session_id}")
+async def student_socket(socket: WebSocket, session_id: str):
+    """ציבורי: נשלחים בו רק הסקר הפעיל וסגירת השיעור, ללא פרטי סטודנטים."""
+    facade: SmartClassFacade = socket.app.state.facade
+    await socket.accept()
+    try:
+        await facade.get_active_poll(session_id)
+    except ResourceNotFoundError:
+        return await socket.close(WS_NOT_FOUND)
+    except ExternalServiceError:
+        return await socket.close(WS_TRY_AGAIN)
+    with facade.student_events(session_id) as events:
+        # הסקר נקרא אחרי ההרשמה לאירועים, כדי שסקר שנוצר בדיוק עכשיו לא ילך לאיבוד
+        await _stream(socket, events, {"type": "poll", "poll": await facade.get_active_poll(session_id)})
+
+
+async def _stream(socket: WebSocket, events: asyncio.Queue, first_event: dict) -> None:
+    disconnected = asyncio.create_task(_wait_for_disconnect(socket))
+    next_event = None
+    try:
+        await socket.send_json(first_event)
+        while True:
+            next_event = asyncio.create_task(events.get())
+            await asyncio.wait({disconnected, next_event}, return_when=asyncio.FIRST_COMPLETED)
+            if disconnected.done():
+                return
+            event = next_event.result()
+            if event is None:
+                return await socket.close(WS_TRY_AGAIN)
+            await socket.send_json(event)
+    except (WebSocketDisconnect, RuntimeError):
+        pass  # הלקוח התנתק באמצע שליחה
+    finally:
+        disconnected.cancel()
+        if next_event:
+            next_event.cancel()
+
+
+async def _wait_for_disconnect(socket: WebSocket) -> None:
+    while (await socket.receive())["type"] != "websocket.disconnect":
+        pass

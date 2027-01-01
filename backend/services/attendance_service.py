@@ -1,18 +1,41 @@
-import csv
-import os
-import random
-from models.domain import ClassSession, Student, AttendanceRecord
-from models.exceptions import (
-    InvalidCredentialsError,
-    ResourceNotFoundError,
-    SessionClosedError,
+import asyncio
+import hashlib
+import hmac
+import logging
+import secrets
+import string
+from pathlib import Path
+
+from interfaces.repository import IDataRepository
+from interfaces.strategies import IExportStrategy, IHeadcountStrategy, ISuspicionStrategy
+from models.domain import (
+    AttendanceRecord, ClassSession, Course, Enrollment, SessionStatus, VerificationLevel,
 )
+from models.exceptions import (
+    ConflictError, ExternalServiceError, InvalidCredentialsError, ResourceNotFoundError,
+    SessionClosedError, ValidationError,
+)
+from repositories.query import equals, new_record_id, stable_record_id
+from services.live_session import LiveSession, utc_now
+from services.realtime_hub import RealtimeHub
+from services.write_queue import WriteQueue
+
+logger = logging.getLogger(__name__)
 
 LEVEL_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2, "NONE": 3}
+# בלי 0/O ו-1/I, שנראים זהים מהשורה האחרונה בכיתה
+CODE_ALPHABET = "".join(c for c in string.ascii_uppercase + string.digits if c not in "0O1I")
+CODE_LENGTH = 6
+CODE_ATTEMPTS = 10
+MAX_LIVE_SESSIONS = 200
+MAX_TITLE_LENGTH = 200
+MAX_NAME_LENGTH = 100
+MAX_MESSAGE_LENGTH = 2000
+MAX_POLL_OPTIONS = 10
 
 
 class AuditResult:
-    """תוצאת בקרת הנוכחות: דוח כיתתי + רשימת דרגות חשד לכל סטודנט. נשאר תואם ל-facade (to_dict)."""
+    """תוצאת בקרת הנוכחות: דוח כיתתי + רשימת דרגות חשד לכל סטודנט."""
 
     def __init__(self, report, students: list[dict]):
         self.report = report
@@ -25,183 +48,453 @@ class AuditResult:
 
 
 class AttendanceService:
-    def __init__(self, repo, headcount_strategy, suspicion_strategy, export_strategy):
+    """
+    ניהול שיעור חי: רישום נוכחות, שאלות, סקרים, בקרה וייצוא.
+
+    הרישום מתבצע בזיכרון (LiveSession) והכתיבה למסד הנתונים נדחית ל-WriteQueue,
+    ולכן תשובת הסטודנט אינה תלויה במהירות מסד הנתונים. הבדיקות בתוך ה-lock אינן ממתינות לדבר.
+    """
+
+    def __init__(
+        self,
+        repo: IDataRepository,
+        writes: WriteQueue,
+        hub: RealtimeHub,
+        headcount_strategy: IHeadcountStrategy,
+        suspicion_strategy: ISuspicionStrategy,
+        export_strategies: dict[str, IExportStrategy],
+        device_secret: str,
+        uploads_dir: Path,
+    ):
         self.repo = repo
+        self.writes = writes
+        self.hub = hub
         self.headcount_strategy = headcount_strategy
         self.suspicion_strategy = suspicion_strategy
-        self.export_strategy = export_strategy
+        self.export_strategies = export_strategies
+        self._device_secret = device_secret.encode("utf-8")
+        self._uploads_dir = uploads_dir
+        self._live: dict[str, LiveSession] = {}
+        self._loading: dict[str, asyncio.Task] = {}
+        self._open_lock = asyncio.Lock()
 
-    def _parse_session(self, record: dict) -> ClassSession:
-        """מחלץ רק את השדות המוכרים כדי למנוע קריסה מ-collectionId"""
-        return ClassSession(
-            id=record.get("id", ""),
-            title=record.get("title", ""),
-            class_code=record.get("class_code", ""),
-            status=record.get("status", "OPEN"),
-            ai_headcount=record.get("ai_headcount", 0),
-            final_headcount=record.get("final_headcount", 0),
-            created=record.get("created", "")
-        )
+    # ==========================================
+    # מחזור חיים של שיעור
+    # ==========================================
+    async def open_session(self, course: Course, title: str) -> ClassSession:
+        title = (title or "").strip()
+        if not title or len(title) > MAX_TITLE_LENGTH:
+            raise ValidationError("יש להזין שם לשיעור.")
 
-    def _parse_attendance(self, record: dict) -> AttendanceRecord:
-        """מחלץ רק את השדות המוכרים"""
-        return AttendanceRecord(
-            id=record.get("id", ""),
-            session_id=record.get("session_id", ""),
-            student_id=record.get("student_id", ""),
-            student_name=record.get("student_name", ""),
-            status=record.get("status", "PRESENT"),
-            verification_level=record.get("verification_level", "REGISTERED"),
-            created=record.get("created", "")
-        )
+        async with self._open_lock:  # מונע משני שיעורים שנפתחים יחד לקבל אותו קוד
+            session = ClassSession(
+                id=new_record_id(),
+                title=title,
+                class_code=await asyncio.to_thread(self._unused_class_code),
+                status=SessionStatus.OPEN.value,
+                course_id=course.id,
+                lecturer_id=course.lecturer_id,
+                opened_at=utc_now(),
+            )
+            # הרשימה נטענת כבר עכשיו, כדי שהסטודנט הראשון לא ימתין לה
+            roster = await asyncio.to_thread(self._load_roster, course.id)
+            # נכנס לזיכרון לפני מסד הנתונים, כדי שלעולם לא יהיו שני עותקים חיים של אותו שיעור
+            self._remember(LiveSession(session, course, roster))
+            try:
+                await asyncio.to_thread(self.repo.create_record, "sessions", session.to_dict())
+            except BaseException:
+                self._live.pop(session.id, None)
+                raise
+        return session
 
-    def import_students_from_csv(self, csv_path: str) -> dict:
-        if not os.path.exists(csv_path):
-            raise ResourceNotFoundError(
-                f"קובץ הסטודנטים לא נמצא בנתיב: {csv_path}. אנא וודא שהוא נמצא בתיקיית demo_assets.")
+    async def close_session(self, session_id: str, final_headcount: int | None = None) -> dict:
+        live = await self.live(session_id)
+        async with live.lock:
+            if not live.session.is_open:
+                return self._closed_summary(live)
+            # מרגע זה אין רישומים חדשים, ולכן ה-flush מכסה את כולם
+            live.session.status = SessionStatus.CLOSED.value
 
-        added = 0
-        existing = self.repo.get_records("students")
-        existing_emails = {r.get("email", "") for r in existing}
-
-        with open(csv_path, "r", encoding="utf-8-sig") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                first_name = row.get("שם פרטי", "").strip()
-                last_name = row.get("שם משפחה", "").strip()
-                email = row.get("דוא\"ל", "").strip()
-                group = row.get("קבוצות", "").strip()
-
-                full_name = f"{first_name} {last_name}".strip()
-
-                if not full_name or email in existing_emails:
-                    continue
-
-                data = {"name": full_name, "email": email, "group": group}
-                self.repo.create_record("students", data)
-                added += 1
-
-        return {"added": added, "total": len(existing) + added}
-
-    def list_students(self) -> list[Student]:
-        records = self.repo.get_records("students")
-        return [Student(
-            id=r.get("id", ""),
-            name=r.get("name", "Unknown"),
-            pin="",
-            email=r.get("email", ""),
-            group=r.get("group", "")
-        ) for r in records]
-
-    def open_session(self, title: str) -> ClassSession:
-        class_code = str(random.randint(10, 99))
-        data = {
-            "title": title,
-            "class_code": class_code,
-            "status": "OPEN",
-            "ai_headcount": 0,
-            "final_headcount": 0,
+        changes = {
+            "status": SessionStatus.CLOSED.value,
+            "final_headcount": len(live.records) if final_headcount is None else final_headcount,
+            "closed_at": utc_now(),
         }
-        record = self.repo.create_record("sessions", data)
-        return self._parse_session(record)
+        try:
+            await self.writes.flush()
+            await asyncio.to_thread(self.repo.update_record, "sessions", session_id, changes)
+        except BaseException:
+            live.session.status = SessionStatus.OPEN.value  # המרצה יוכל לנסות לסגור שוב
+            raise
+        live.session.final_headcount = changes["final_headcount"]
+        live.session.closed_at = changes["closed_at"]
 
-    def get_active_or_latest_session(self) -> ClassSession | None:
-        records = self.repo.get_records("sessions")
-        if not records:
-            return None
-        records.sort(key=lambda x: x.get("created", ""), reverse=True)
-        return self._parse_session(records[0])
+        self.hub.publish(self.hub.lecturer_channel(session_id), {"type": "session_closed"})
+        self.hub.publish(self.hub.student_channel(session_id), {"type": "session_closed"})
+        return self._closed_summary(live)
 
-    def check_in_student(self, student_name: str, class_code: str):
-        session = self.get_active_or_latest_session()
-        if not session or session.status != "OPEN":
+    def _closed_summary(self, live: LiveSession) -> dict:
+        return {
+            **live.session.to_dict(),
+            "metrics": live.metrics(),
+            "unsaved_records": self.writes.rejected_count(live.session.id),
+        }
+
+    def list_sessions(self, course_id: str) -> list[ClassSession]:
+        records = self.repo.get_records("sessions", equals(course_id=course_id), "-opened_at")
+        return [ClassSession.from_record(r) for r in records]
+
+    async def public_session(self, session_id: str = "", course_id: str = "") -> dict | None:
+        """פרטי שיעור לסטודנט לא מזוהה: לפי שיעור, או השיעור הפתוח האחרון בקורס. ללא הקוד הכיתתי."""
+        if not session_id:
+            open_sessions = await asyncio.to_thread(
+                self.repo.get_records, "sessions",
+                equals(course_id=course_id, status=SessionStatus.OPEN.value), "-opened_at",
+            )
+            if not open_sessions:
+                return None
+            session_id = open_sessions[0]["id"]
+        live = await self.live(session_id)
+        return {**live.session.to_public_dict(), "course_name": live.course.name}
+
+    async def shutdown(self) -> None:
+        await self.writes.stop()
+
+    def _unused_class_code(self) -> str:
+        for _ in range(CODE_ATTEMPTS):
+            code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
+            if not self.repo.get_records("sessions", equals(class_code=code, status=SessionStatus.OPEN.value)):
+                return code
+        raise ExternalServiceError("לא ניתן להקצות קוד כיתתי. נסה שוב.")
+
+    # ==========================================
+    # המצב החי
+    # ==========================================
+    async def live(self, session_id: str) -> LiveSession:
+        """מחזיר את מצב השיעור. אחרי הפעלה מחדש הוא נטען ממסד הנתונים פעם אחת, גם אם 60 סטודנטים מבקשים יחד."""
+        live = self._live.get(session_id)
+        if live:
+            return live
+        task = self._loading.get(session_id)
+        if task is None:
+            task = asyncio.create_task(self._hydrate(session_id))
+            self._loading[session_id] = task
+            task.add_done_callback(lambda _: self._loading.pop(session_id, None))
+        return await asyncio.shield(task)
+
+    async def _hydrate(self, session_id: str) -> LiveSession:
+        live = await asyncio.to_thread(self._load, session_id)
+        # ייתכן שהשיעור נכנס לזיכרון בזמן הטעינה, ואז הגרסה שבזיכרון היא העדכנית
+        return self._live.get(session_id) or self._remember(live)
+
+    def _load(self, session_id: str) -> LiveSession:
+        record = self.repo.get_record("sessions", session_id)
+        course = self.repo.get_record("courses", record.get("course_id", "")) if record else None
+        if not course:
+            raise ResourceNotFoundError("השיעור לא נמצא.")
+
+        in_session = equals(session_id=session_id)
+        live = LiveSession(
+            ClassSession.from_record(record),
+            Course.from_record(course),
+            self._load_roster(course["id"]),
+            [AttendanceRecord.from_record(r) for r in self.repo.get_records("attendance", in_session)],
+        )
+        live.messages = [_message_view(m) for m in self.repo.get_records("messages", in_session, "created")]
+        for vote in self.repo.get_records("poll_votes", in_session):
+            live.votes.setdefault(vote["poll_id"], {})[vote["student_id"]] = _vote_view(vote)
+        active = self.repo.get_records("polls", equals(session_id=session_id, status="active"), "-created")
+        live.active_poll = _poll_view(active[0]) if active else None
+        return live
+
+    def _load_roster(self, course_id: str) -> list[Enrollment]:
+        return [Enrollment.from_record(r) for r in self.repo.get_records("enrollments", equals(course_id=course_id))]
+
+    def _remember(self, live: LiveSession) -> LiveSession:
+        self._live[live.session.id] = live
+        if len(self._live) > MAX_LIVE_SESSIONS and self.writes.pending == 0:
+            # רק שיעור סגור שכל כתיבותיו נשמרו יכול לצאת מהזיכרון
+            closed = next((sid for sid, item in self._live.items() if not item.session.is_open), None)
+            if closed and closed != live.session.id:
+                del self._live[closed]
+        return live
+
+    def _live_in_course(self, course_id: str) -> list[LiveSession]:
+        return [live for live in self._live.values() if live.course.id == course_id]
+
+    def refresh_course(self, course: Course) -> None:
+        for live in self._live_in_course(course.id):
+            live.course = course
+
+    def refresh_roster(self, course_id: str, roster: list[Enrollment]) -> None:
+        for live in self._live_in_course(course_id):
+            live.merge_roster(roster)
+
+    def forget_course(self, course_id: str) -> None:
+        for live in self._live_in_course(course_id):
+            del self._live[live.session.id]
+
+    # ==========================================
+    # רישום נוכחות
+    # ==========================================
+    async def student_names(self, session_id: str, class_code: str) -> list[str]:
+        live = await self.live(session_id)
+        self._require_open_with_code(live, class_code)
+        return live.display_names()
+
+    async def check_in(
+        self,
+        session_id: str,
+        class_code: str,
+        student_name: str = "",
+        student_id: str = "",
+        device_id: str = "",
+    ) -> tuple[bool, AttendanceRecord]:
+        """
+        רישום אידמפוטנטי. מחזיר (האם נרשם עכשיו, הרשומה): לחיצה כפולה או ניסיון חוזר
+        מהטלפון מקבלים את הרשומה הקיימת.
+        """
+        live = await self.live(session_id)
+        async with live.lock:
+            self._require_open_with_code(live, class_code)
+            student = live.find_student(student_id, student_name) or self._self_enroll(live, student_name)
+            existing = live.records.get(student.id)
+            if existing:
+                return False, existing
+            record = self._add_record(
+                live, student, VerificationLevel.REGISTERED, self._hash_device(live.course, device_id)
+            )
+        return True, record
+
+    async def manual_override(self, session_id: str, student_id: str) -> AttendanceRecord:
+        live = await self.live(session_id)
+        async with live.lock:
+            student = live.roster.get(student_id)
+            if not student:
+                raise ResourceNotFoundError("הסטודנט אינו ברשימת הקורס.")
+            return live.records.get(student_id) or self._add_record(
+                live, student, VerificationLevel.MANUAL_OVERRIDE
+            )
+
+    async def attendance_view(self, session_id: str) -> dict:
+        live = await self.live(session_id)
+        rows = [_attendance_row(s, live.records.get(s.id)) for s in live.roster.values()]
+        rows.sort(key=lambda row: row["student_name"])
+        return {
+            "session": live.session.to_dict(),
+            "metrics": live.metrics(),
+            "students": rows,
+            "messages": live.messages,
+            "poll": live.active_poll,
+        }
+
+    @staticmethod
+    def _require_open_with_code(live: LiveSession, class_code: str) -> None:
+        if not live.session.is_open:
             raise SessionClosedError("רישום הנוכחות סגור כעת.")
-
-        if str(session.class_code) != str(class_code):
+        given = (class_code or "").strip().upper().encode("utf-8")
+        if not hmac.compare_digest(given, live.session.class_code.encode("utf-8")):
             raise InvalidCredentialsError("הקוד הכיתתי שגוי.")
 
-        students = self.list_students()
-        student = next((s for s in students if s.name == student_name), None)
-        if not student:
-            raise ResourceNotFoundError(f"הסטודנט {student_name} לא נמצא ברשימה.")
+    def _self_enroll(self, live: LiveSession, student_name: str) -> Enrollment:
+        name = " ".join((student_name or "").split())
+        if not live.course.open_enrollment:
+            raise ResourceNotFoundError("השם לא נמצא ברשימת הקורס. יש לבחור שם מהרשימה.")
+        if not 2 <= len(name) <= MAX_NAME_LENGTH:
+            raise ValidationError("יש להזין שם מלא.")
+        student = Enrollment(id=new_record_id(), course_id=live.course.id, student_name=name)
+        # שיעורים אחרים של אותו קורס שפתוחים כרגע צריכים להכיר את הסטודנט החדש
+        self.refresh_roster(live.course.id, [student])
+        self.writes.create("enrollments", student.id, student.to_dict(), scope=live.session.id)
+        return student
 
-        existing = self.repo.get_records("attendance", f'session_id="{session.id}" && student_id="{student.id}"')
-        if existing:
-            return "הנוכחות שלך כבר נרשמה בשיעור זה.", self._parse_attendance(existing[0])
+    def _add_record(
+        self, live: LiveSession, student: Enrollment, level: VerificationLevel, device_hash: str = ""
+    ) -> AttendanceRecord:
+        record = AttendanceRecord(
+            # מזהה קבוע לכל (שיעור, סטודנט): גם מסד הנתונים עצמו לא יקבל רישום כפול
+            id=stable_record_id("attendance", live.session.id, student.id),
+            session_id=live.session.id,
+            course_id=live.course.id,
+            student_id=student.id,
+            student_name=student.student_name,
+            status="PRESENT",
+            verification_level=level.value,
+            device_hash=device_hash,
+            checked_in_at=utc_now(),
+        )
+        live.records[student.id] = record
+        self.writes.create("attendance", record.id, record.to_dict(), scope=live.session.id)
+        self._publish_attendance(live, record)
+        return record
 
-        data = {
-            "session_id": session.id,
-            "student_id": student.id,
-            "student_name": student.name,
-            "status": "PRESENT",
-            "verification_level": "REGISTERED",
-        }
-        created = self.repo.create_record("attendance", data)
-        return "הנוכחות נרשמה בהצלחה!", self._parse_attendance(created)
+    def _publish_attendance(self, live: LiveSession, record: AttendanceRecord) -> None:
+        self.hub.publish(self.hub.lecturer_channel(live.session.id), {
+            "type": "attendance",
+            "student": _attendance_row(live.roster.get(record.student_id), record),
+            "metrics": live.metrics(),
+        })
+
+    def _hash_device(self, course: Course, device_id: str) -> str:
+        """מזהה המכשיר הגולמי לא נשמר לעולם. במצב פרטיות הגיבוב שונה בכל קורס, ואי אפשר לעקוב בין קורסים."""
+        if not device_id:
+            return ""
+        scope = course.id if course.privacy_hash_devices else "all-courses"
+        return hmac.new(self._device_secret, f"{scope}:{device_id}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+    # ==========================================
+    # שאלות וסקרים
+    # ==========================================
+    async def send_message(self, session_id: str, student_id: str, text: str) -> None:
+        text = (text or "").strip()
+        if not text or len(text) > MAX_MESSAGE_LENGTH:
+            raise ValidationError(f"יש להזין שאלה באורך של עד {MAX_MESSAGE_LENGTH} תווים.")
+        live = await self.live(session_id)
+        async with live.lock:
+            record = self._require_checked_in(live, student_id)
+            message = {
+                "id": new_record_id(),
+                "session_id": session_id,
+                "course_id": live.course.id,
+                "student_id": student_id,
+                "student_name": record.student_name,
+                "text": text,
+                "status": "pending",
+            }
+            live.messages.append(_message_view(message))
+            self.writes.create("messages", message["id"], message, scope=session_id)
+            self.hub.publish(
+                self.hub.lecturer_channel(session_id), {"type": "message", "message": live.messages[-1]}
+            )
+            self._mark_active(live, record)
+
+    async def create_poll(self, session_id: str, question: str, options: list[str]) -> dict:
+        question = (question or "").strip()
+        options = list(dict.fromkeys(o.strip() for o in options if o.strip()))
+        if not question or not 2 <= len(options) <= MAX_POLL_OPTIONS:
+            raise ValidationError(f"יש להזין שאלה, ובין 2 ל-{MAX_POLL_OPTIONS} אפשרויות שונות.")
+        live = await self.live(session_id)
+        async with live.lock:
+            if live.active_poll:
+                self.writes.update("polls", live.active_poll["id"], {"status": "closed"}, scope=session_id)
+            poll = {
+                "id": new_record_id(),
+                "session_id": session_id,
+                "course_id": live.course.id,
+                "question": question,
+                "options": options,
+                "status": "active",
+            }
+            live.active_poll = _poll_view(poll)
+            self.writes.create("polls", poll["id"], poll, scope=session_id)
+            self.hub.publish(self.hub.student_channel(session_id), {"type": "poll", "poll": live.active_poll})
+        return live.active_poll
+
+    async def active_poll(self, session_id: str) -> dict | None:
+        return (await self.live(session_id)).active_poll
+
+    async def vote(self, session_id: str, poll_id: str, student_id: str, answer: str) -> bool:
+        """מחזיר False אם הסטודנט כבר הצביע. ההצבעה הראשונה נשארת."""
+        live = await self.live(session_id)
+        async with live.lock:
+            record = self._require_checked_in(live, student_id)
+            poll = live.active_poll
+            if not poll or poll["id"] != poll_id:
+                raise ConflictError("הסקר כבר אינו פעיל.")
+            if answer not in poll["options"]:
+                raise ValidationError("התשובה אינה אחת מאפשרויות הסקר.")
+            votes = live.votes.setdefault(poll_id, {})
+            if student_id in votes:
+                return False
+            vote = {
+                "poll_id": poll_id,
+                "session_id": session_id,
+                "course_id": live.course.id,
+                "student_id": student_id,
+                "student_name": record.student_name,
+                "answer": answer,
+            }
+            votes[student_id] = _vote_view(vote)
+            self.writes.create(
+                "poll_votes", stable_record_id("poll_votes", poll_id, student_id), vote, scope=session_id
+            )
+            self.hub.publish(
+                self.hub.lecturer_channel(session_id),
+                {"type": "vote", "poll_id": poll_id, "vote": votes[student_id]},
+            )
+            self._mark_active(live, record)
+        return True
+
+    async def poll_results(self, session_id: str, poll_id: str) -> list[dict]:
+        return list((await self.live(session_id)).votes.get(poll_id, {}).values())
+
+    async def session_id_of_poll(self, poll_id: str) -> str:
+        for live in self._live.values():
+            if poll_id in live.votes or (live.active_poll or {}).get("id") == poll_id:
+                return live.session.id
+        poll = await asyncio.to_thread(self.repo.get_record, "polls", poll_id)
+        if not poll:
+            raise ResourceNotFoundError("הסקר לא נמצא.")
+        return poll.get("session_id", "")
+
+    async def require_checked_in(self, session_id: str, student_id: str) -> LiveSession:
+        live = await self.live(session_id)
+        self._require_checked_in(live, student_id)
+        return live
+
+    @staticmethod
+    def _require_checked_in(live: LiveSession, student_id: str) -> AttendanceRecord:
+        record = live.records.get(student_id)
+        if not record:
+            raise ConflictError("יש להירשם לנוכחות בשיעור הזה קודם.")
+        return record
+
+    def _mark_active(self, live: LiveSession, record: AttendanceRecord) -> None:
+        if record.verification_level != VerificationLevel.REGISTERED.value:
+            return
+        record.verification_level = VerificationLevel.VERIFIED_ACTIVE.value
+        self.writes.update(
+            "attendance", record.id, {"verification_level": record.verification_level}, scope=live.session.id
+        )
+        self._publish_attendance(live, record)
 
     # ==========================================
     # בקרת נוכחות: ספירת ראשים מתמונה + דרגות חשד
     # ==========================================
-    def _collect_activity(self, session_id: str) -> dict[str, dict]:
-        """
-        פעילות לכל סטודנט בשיעור: כמות סקרים שענה עליהם וכמות שאלות ששלח.
-        נספרים כל הסקרים והשאלות של השיעור.
-        """
-        activity: dict[str, dict] = {}
+    def save_photo(self, session_id: str, image_bytes: bytes) -> None:
+        self._uploads_dir.mkdir(parents=True, exist_ok=True)
+        (self._uploads_dir / f"{session_id}.jpg").write_bytes(image_bytes)
 
-        def bucket(student_id: str) -> dict:
-            return activity.setdefault(student_id, {"polls": 0, "questions": 0})
+    def delete_photos(self, session_ids: list[str]) -> None:
+        for session_id in session_ids:
+            (self._uploads_dir / f"{session_id}.jpg").unlink(missing_ok=True)
 
-        messages = self.repo.get_records("messages", f'session_id="{session_id}"')
-        for m in messages:
-            sid = m.get("student_id")
-            if sid:
-                bucket(sid)["questions"] += 1
-
-        polls = self.repo.get_records("polls", f'session_id="{session_id}"')
-        poll_ids = [p["id"] for p in polls if p.get("id")]
-        if poll_ids:
-            poll_filter = " || ".join(f'poll_id="{pid}"' for pid in poll_ids)
-            votes = self.repo.get_records("poll_votes", poll_filter)
-            for v in votes:
-                sid = v.get("student_id")
-                if sid:
-                    bucket(sid)["polls"] += 1
-
-        return activity
-
-    def audit_headcount(self, session_id: str, image_bytes: bytes, mime_type: str) -> AuditResult:
+    def audit_headcount(self, live: LiveSession, image_bytes: bytes, mime_type: str) -> AuditResult:
+        """פעולה חוסמת (קריאה ל-AI). יש להריץ בתהליכון רקע ולא ב-event loop."""
         ai_count = self.headcount_strategy.count_heads(image_bytes, mime_type)
+        records = list(live.records.values())
+        activity = {r.student_id: live.activity_of(r.student_id) for r in records}
+        active_ids = {sid for sid, act in activity.items() if act["polls"] + act["questions"] > 0}
 
-        attendance = self.repo.get_records("attendance", f'session_id="{session_id}"')
-        activity = self._collect_activity(session_id)
-        active_ids = set(activity.keys())
+        report = self.suspicion_strategy.calculate(len(records), ai_count, len(active_ids))
+        self.repo.update_record("sessions", live.session.id, {"ai_headcount": ai_count})
+        live.session.ai_headcount = ai_count
 
-        registered_count = len(attendance)
-        verified_count = sum(1 for r in attendance if r.get("student_id") in active_ids)
-
-        report = self.suspicion_strategy.calculate(registered_count, ai_count, verified_count)
-        self.repo.update_record("sessions", session_id, {"ai_headcount": ai_count})
-
-        students: list[dict] = []
-        for r in attendance:
-            sid = r.get("student_id", "")
-            act = activity.get(sid, {"polls": 0, "questions": 0})
-            is_active = (act["polls"] + act["questions"]) > 0
-
-            if r.get("verification_level") == "MANUAL_OVERRIDE":
+        students = []
+        for record in records:
+            is_active = record.student_id in active_ids
+            if record.verification_level == VerificationLevel.MANUAL_OVERRIDE.value:
                 level, explanation = "NONE", "סומן ידנית על ידי המרצה."
             else:
                 level_enum, explanation = self.suspicion_strategy.classify_student(
                     is_active, report.delta, ai_count
                 )
                 level = level_enum.value
-
             students.append({
-                "student_id": sid,
-                "student_name": r.get("student_name", ""),
-                "polls_answered": act["polls"],
-                "questions_sent": act["questions"],
+                "student_id": record.student_id,
+                "student_name": record.student_name,
+                "polls_answered": activity[record.student_id]["polls"],
+                "questions_sent": activity[record.student_id]["questions"],
                 "is_active": is_active,
                 "level": level,
                 "explanation": explanation,
@@ -210,106 +503,41 @@ class AttendanceService:
         students.sort(key=lambda s: (LEVEL_ORDER.get(s["level"], 9), s["student_name"]))
         return AuditResult(report, students)
 
-    def manual_override(self, session_id: str, student_id: str) -> AttendanceRecord:
-        existing = self.repo.get_records("attendance", f'session_id="{session_id}" && student_id="{student_id}"')
-        if existing:
-            return self._parse_attendance(existing[0])
-
-        students = self.list_students()
-        student = next((s for s in students if s.id == student_id), None)
-
-        data = {
-            "session_id": session_id,
-            "student_id": student_id,
-            "student_name": student.name if student else "Unknown",
-            "status": "PRESENT",
-            "verification_level": "MANUAL_OVERRIDE",
-        }
-        created = self.repo.create_record("attendance", data)
-        return self._parse_attendance(created)
-
-    def close_session(self, session_id: str, final_headcount: int) -> ClassSession:
-        updated = self.repo.update_record("sessions", session_id, {
-            "status": "CLOSED",
-            "final_headcount": final_headcount,
-        })
-        return self._parse_session(updated)
-
-    def export_attendance(self, session_id: str) -> tuple[bytes, str, str]:
-        students = self.list_students()
-        records_raw = self.repo.get_records("attendance", f'session_id="{session_id}"')
-        records = [self._parse_attendance(r) for r in records_raw]
-
-        content = self.export_strategy.export(students, records, session_id=session_id)
-
-        # שליפת שם השיעור
-        session_record = self.repo.get_records("sessions", f'id="{session_id}"')
-        title = session_record[0].get("title", "שיעור") if session_record else "שיעור"
-
-        # ניקוי תווים לא חוקיים משם הקובץ
-        safe_title = "".join([c for c in title if c.isalpha() or c.isdigit() or c in (' ', '-', '_')]).strip()
-
-        filename = f"נוכחות_{safe_title}.{self.export_strategy.file_extension}"
-        return content, self.export_strategy.media_type, filename
     # ==========================================
-    # פיצ'ר 2: הודעות ותגובות
+    # ייצוא
     # ==========================================
-    def send_message(self, session_id: str, student_id: str, student_name: str, text: str):
-        msg_data = {
-            "session_id": session_id,
-            "student_id": student_id,
-            "student_name": student_name,
-            "text": text,
-            "status": "pending"
-        }
-        self.repo.create_record("messages", msg_data)
-        self._upgrade_verification(session_id, student_id)
-        return {"status": "success", "message": "ההודעה נשלחה"}
+    async def export_attendance(self, session_id: str, export_format: str) -> tuple[bytes, str, str]:
+        strategy = self.export_strategies.get(export_format)
+        if not strategy:
+            raise ValidationError(f"פורמט ייצוא לא נתמך. האפשרויות: {', '.join(self.export_strategies)}.")
+        live = await self.live(session_id)
+        content = await asyncio.to_thread(
+            strategy.export, list(live.roster.values()), list(live.records.values()), session_id
+        )
+        safe_title = "".join(c for c in live.session.title if c.isalnum() or c in " -_").strip() or "שיעור"
+        return content, strategy.media_type, f"נוכחות_{safe_title}.{strategy.file_extension}"
 
-    def _upgrade_verification(self, session_id: str, student_id: str):
-        records = self.repo.get_records("attendance", f'session_id="{session_id}" && student_id="{student_id}"')
-        if records:
-            record = records[0]
-            if record.get("verification_level") not in ("VERIFIED_ACTIVE", "MANUAL_OVERRIDE"):
-                self.repo.update_record("attendance", record["id"], {"verification_level": "VERIFIED_ACTIVE"})
 
-    # ==========================================
-    # פיצ'ר 3: סקרים
-    # ==========================================
-    def create_poll(self, session_id: str, question: str, options: list[str]):
-        active_polls = self.repo.get_records("polls", f'session_id="{session_id}" && status="active"')
-        for p in active_polls:
-            self.repo.update_record("polls", p["id"], {"status": "closed"})
+# ---------- המרות לתצוגה ----------
+def _attendance_row(student: Enrollment, record: AttendanceRecord | None) -> dict:
+    return {
+        "student_id": student.id,
+        "student_name": student.student_name,
+        "group": student.group,
+        "status": record.status if record else "ABSENT",
+        "verification_level": record.verification_level if record else "",
+        "trust_score": record.trust_score if record else None,
+        "checked_in_at": record.checked_in_at if record else "",
+    }
 
-        data = {
-            "session_id": session_id,
-            "question": question,
-            "options": options,
-            "status": "active"
-        }
-        return self.repo.create_record("polls", data)
 
-    def get_active_poll(self, session_id: str):
-        records = self.repo.get_records("polls", f'session_id="{session_id}" && status="active"')
-        if not records:
-            return None
-        records.sort(key=lambda x: x.get("created", ""), reverse=True)
-        return records[0]
+def _message_view(message: dict) -> dict:
+    return {k: message.get(k, "") for k in ("id", "student_id", "student_name", "text")}
 
-    def submit_poll_vote(self, poll_id: str, student_id: str, session_id: str, answer: str, student_name: str):
-        existing = self.repo.get_records("poll_votes", f'poll_id="{poll_id}" && student_id="{student_id}"')
-        if existing:
-            return {"status": "error", "message": "כבר הצבעת בסקר זה"}
 
-        self.repo.create_record("poll_votes", {
-            "poll_id": poll_id,
-            "student_id": student_id,
-            "student_name": student_name,
-            "answer": answer
-        })
+def _vote_view(vote: dict) -> dict:
+    return {k: vote.get(k, "") for k in ("student_id", "student_name", "answer")}
 
-        self._upgrade_verification(session_id, student_id)
-        return {"status": "success", "message": "הצבעתך נקלטה"}
 
-    def get_poll_results(self, poll_id: str) -> list[dict]:
-        return self.repo.get_records("poll_votes", f'poll_id="{poll_id}"')
+def _poll_view(poll: dict) -> dict:
+    return {k: poll[k] for k in ("id", "session_id", "question", "options")}

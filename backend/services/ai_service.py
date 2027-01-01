@@ -9,6 +9,7 @@ from google import genai
 from google.genai import types
 from google.genai import errors as genai_errors
 from models.exceptions import ExternalServiceError
+from services.github_client import GitHubClient
 
 RETRYABLE_CODES = {429, 503}
 BACKOFF_SECONDS = [1, 2]
@@ -146,11 +147,10 @@ class AIService:
         raise ExternalServiceError("קובץ האודיו גדול מדי לעיבוד מהיר (מעל 18MB).")
 
     def review_homework(self, repo_url: str) -> str:
-        if "github.com" not in repo_url:
+        parsed = GitHubClient.parse_repo_url(repo_url)
+        if not parsed:
             return "Invalid GitHub URL."
-
-        parts = repo_url.rstrip("/").replace(".git", "").split("/")
-        owner, repo = parts[-2], parts[-1]
+        owner, repo = parsed
 
         api_url = f"https://api.github.com/repos/{owner}/{repo}/contents"
         headers = {"Accept": "application/vnd.github.v3+json"}

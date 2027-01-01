@@ -45,7 +45,7 @@ class AuthService:
                 "name": name,
                 "password_hash": password_hash,
             })
-        lecturer = _parse(record)
+        lecturer = Lecturer.from_record(record)
         return self.tokens.issue(lecturer.id), lecturer
 
     def login(self, email: str, password: str) -> tuple[str, Lecturer]:
@@ -61,24 +61,16 @@ class AuthService:
         record = self.repo.get_record(self.COLLECTION, self.tokens.verify(token))
         if not record:
             raise InvalidCredentialsError("החשבון אינו קיים יותר.")
-        return _parse(record)
+        return Lecturer.from_record(record)
 
     def has_lecturers(self) -> bool:
         return bool(self.repo.get_records(self.COLLECTION))
 
     def _find_by_email(self, email: str) -> Lecturer | None:
         records = self.repo.get_records(self.COLLECTION, equals(email=email))
-        return _parse(records[0]) if records else None
+        return Lecturer.from_record(records[0]) if records else None
 
 
 def _normalize_email(email: str) -> str:
     return (email or "").strip().lower()
 
-
-def _parse(record: dict) -> Lecturer:
-    return Lecturer(
-        id=record["id"],
-        email=record.get("email", ""),
-        name=record.get("name", ""),
-        password_hash=record.get("password_hash", ""),
-    )

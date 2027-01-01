@@ -1,11 +1,5 @@
 :80 {
-    handle_path /pb/* {
-        reverse_proxy pocketbase:8090 {
-            header_up Connection {>Connection}
-            header_up Upgrade {>Upgrade}
-        }
-    }
-    handle {
-        reverse_proxy backend:8000
-    }
+	# FastAPI is the only public gateway. PocketBase is reachable on the internal Docker network only.
+	# reverse_proxy upgrades WebSocket connections (/ws/*) without extra configuration.
+	reverse_proxy backend:8000
 }
