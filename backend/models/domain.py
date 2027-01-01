@@ -1,4 +1,4 @@
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from enum import Enum
 
 
@@ -7,6 +7,52 @@ class SuspicionLevel(str, Enum):
     LOW = "LOW"
     MEDIUM = "MEDIUM"
     HIGH = "HIGH"
+
+
+class AntiCheatMode(str, Enum):
+    STRICT = "strict"
+    BALANCED = "balanced"
+    FAST = "fast"
+
+
+@dataclass
+class Lecturer:
+    id: str
+    email: str
+    name: str
+    password_hash: str = field(default="", repr=False)
+
+    def to_dict(self) -> dict:
+        """ייצוג לשליחה ללקוח. גיבוב הסיסמה לעולם לא נכלל."""
+        return {"id": self.id, "email": self.email, "name": self.name}
+
+
+@dataclass
+class Course:
+    id: str
+    lecturer_id: str
+    name: str
+    code: str = ""
+    anti_cheat_mode: str = AntiCheatMode.BALANCED.value
+    privacy_hash_devices: bool = True
+    open_enrollment: bool = False
+    created: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class Enrollment:
+    """סטודנט הרשום לקורס מסוים (שורה ברשימת הקורס)."""
+    id: str
+    course_id: str
+    student_name: str
+    student_email: str = ""
+    group: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
 
 
 @dataclass

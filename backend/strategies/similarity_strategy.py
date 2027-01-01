@@ -1,5 +1,6 @@
 import re
-from abc import ABC, abstractmethod
+
+from interfaces.strategies import ISimilarityStrategy
 
 _COMMENT_RES = [
     re.compile(r"/\*.*?\*/", re.S),   # /* block */
@@ -14,18 +15,6 @@ _KEYWORDS = {
     "void", "int", "float", "double", "string", "new", "this", "self", "function",
     "const", "let", "var", "break", "continue", "switch", "case", "default", "throw",
 }
-
-
-class ISimilarityStrategy(ABC):
-    """חוזה לאלגוריתם השוואת דמיון בין קבצי קוד (Strategy Pattern)."""
-
-    @abstractmethod
-    def fingerprint(self, sources: dict[str, str]) -> set[int]:
-        pass
-
-    @abstractmethod
-    def score(self, a: set[int], b: set[int]) -> float:
-        pass
 
 
 class TokenShingleSimilarity(ISimilarityStrategy):
