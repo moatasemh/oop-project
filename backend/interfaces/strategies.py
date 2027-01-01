@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from models.anti_cheat import SessionSnapshot, TrustSignal
 from models.domain import AttendanceRecord, Enrollment, SuspicionReport
 
 class IHeadcountStrategy(ABC):
@@ -40,3 +41,17 @@ class ISimilarityStrategy(ABC):
     @abstractmethod
     def score(self, a: set[int], b: set[int]) -> float:
         pass
+
+
+class IAntiCheatSignalStrategy(ABC):
+    """
+    אות אחד במנוע האמון. כל אסטרטגיה בוחנת את השיעור כולו, כי רוב האותות הם יחסיים
+    (מכשיר משותף, רשת חריגה), ומחזירה ראיות לפי סטודנט.
+    חייבת להיות פונקציה טהורה של תמונת המצב: הציון מחושב מחדש מאפס בכל שינוי.
+    """
+
+    name: str
+
+    @abstractmethod
+    def evaluate(self, snapshot: SessionSnapshot) -> dict[str, list[TrustSignal]]:
+        """student_id -> אותות. סטודנט ללא אותות אינו חייב להופיע."""

@@ -24,25 +24,36 @@ class RealtimeHub:
     def student_channel(session_id: str) -> str:
         return f"student:{session_id}"
 
+    @staticmethod
+    def personal_channel(session_id: str, student_id: str) -> str:
+        return f"student:{session_id}:{student_id}"
+
+    def has_subscribers(self, channel: str) -> bool:
+        return channel in self._channels
+
     @contextmanager
     def subscribe(self, channel: str):
         queue: asyncio.Queue = asyncio.Queue()
-        self._channels[channel].add(queue)
+        self.join(channel, queue)
         try:
             yield queue
         finally:
-            self._drop(channel, queue)
+            self.leave(channel, queue)
+
+    def join(self, channel: str, queue: asyncio.Queue) -> None:
+        """מוסיף מנוי קיים לערוץ נוסף, למשל כשסטודנט אנונימי מזדהה."""
+        self._channels[channel].add(queue)
 
     def publish(self, channel: str, event: dict) -> None:
         """לא חוסם: לקוח איטי לא מעכב את הרישום של סטודנטים אחרים."""
         for queue in list(self._channels.get(channel, ())):
             if queue.qsize() >= MAX_BACKLOG:
-                self._drop(channel, queue)
+                self.leave(channel, queue)
                 queue.put_nowait(self.CLOSED)
             else:
                 queue.put_nowait(event)
 
-    def _drop(self, channel: str, queue: asyncio.Queue) -> None:
+    def leave(self, channel: str, queue: asyncio.Queue) -> None:
         subscribers = self._channels.get(channel)
         if subscribers is not None:
             subscribers.discard(queue)

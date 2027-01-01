@@ -10,6 +10,8 @@ logger = logging.getLogger(__name__)
 
 BACKEND_DIR = Path(__file__).resolve().parent
 MIN_SECRET_LENGTH = 32
+# המחשב עצמו והרשתות הפנימיות של Docker, שבהן רצים Caddy ו-cloudflared. רק להם מותר לדווח על כתובת הלקוח
+DEFAULT_TRUSTED_PROXIES = "127.0.0.0/8,::1/128,172.16.0.0/12"
 
 
 def _asset_dir(name: str) -> Path:
@@ -32,6 +34,7 @@ class Settings:
     gemini_api_key: str | None
     use_mock_ai: bool
     seed_demo: bool
+    trusted_proxies: str = DEFAULT_TRUSTED_PROXIES
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -44,6 +47,7 @@ class Settings:
             gemini_api_key=os.getenv("GEMINI_API_KEY"),
             use_mock_ai=_flag("USE_MOCK_AI", False),
             seed_demo=_flag("SEED_DEMO", True),
+            trusted_proxies=os.getenv("TRUSTED_PROXIES", "").strip() or DEFAULT_TRUSTED_PROXIES,
         )
 
 

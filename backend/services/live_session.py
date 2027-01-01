@@ -1,16 +1,23 @@
 import asyncio
 import re
 from datetime import datetime, timezone
+from functools import lru_cache
 
+from models.anti_cheat import Attendee, CheckInFacts, SessionSnapshot
 from models.domain import AttendanceRecord, ClassSession, Course, Enrollment, VerificationLevel
 from models.exceptions import ConflictError
 
 
 def utc_now() -> str:
     """זמן נוכחי בפורמט של PocketBase, למשל 2027-01-01 10:00:00.123Z."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3] + "Z"
+    return format_time(datetime.now(timezone.utc).timestamp())
 
 
+def format_time(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp, timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3] + "Z"
+
+
+@lru_cache(maxsize=4096)
 def parse_time(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
@@ -41,6 +48,10 @@ class LiveSession:
         self.messages: list[dict] = []
         self.votes: dict[str, dict[str, dict]] = {}  # poll_id -> student_id -> הצבעה
         self.active_poll: dict | None = None
+        self.challenges: list[dict] = []                 # אתגרים שהסתיימו
+        self.device_history: dict[str, set[str]] = {}    # student_id -> מכשירים משיעורים קודמים בקורס
+        self.presence: dict[str, dict[object, bool]] = {}  # student_id -> חיבור פתוח -> האם הדף גלוי
+        self.last_audit_alert: dict | None = None
         self.roster: dict[str, Enrollment] = {}
         self._by_name: dict[str, list[Enrollment]] = {}
         known = {e.id for e in roster}
@@ -94,6 +105,60 @@ class LiveSession:
             "polls": sum(1 for votes in list(self.votes.values()) if student_id in votes),
             "questions": sum(1 for m in self.messages if m["student_id"] == student_id),
         }
+
+    @property
+    def headcount(self) -> int | None:
+        """הספירה הסופית של המרצה, ולפני הסגירה הספירה מהתמונה. None = עדיין לא נספרו ראשים."""
+        if not self.session.is_open and self.session.closed_at:
+            return self.session.final_headcount
+        return self.session.ai_headcount or None
+
+    @staticmethod
+    def checked_in_at(record: AttendanceRecord) -> float:
+        return parse_time(record.checked_in_at).timestamp()
+
+    def snapshot(self, now: float) -> SessionSnapshot:
+        """מה שמנוע האמון רואה. הפעילות נספרת פעם אחת לכל הכיתה ולא לכל סטודנט."""
+        voted = {student_id for votes in self.votes.values() for student_id in votes}
+        asked = {message["student_id"] for message in self.messages}
+        return SessionSnapshot(
+            now=now,
+            attendees=[
+                Attendee(
+                    student_id=r.student_id,
+                    student_name=r.student_name,
+                    checked_in_at=self.checked_in_at(r),
+                    device_hash=r.device_hash,
+                    facts=CheckInFacts.from_dict(r.checkin_facts),
+                    voted=r.student_id in voted,
+                    asked=r.student_id in asked,
+                    trust_score=r.trust_score,
+                    is_verified=r.verification_level == VerificationLevel.VERIFIED_LIVE.value,
+                )
+                for r in self.records.values() if r.verification_level != VerificationLevel.MANUAL_OVERRIDE.value
+            ],
+            checked_in_count=len(self.records),
+            headcount=self.headcount,
+            device_history=self.device_history,
+            names={e.id: e.student_name for e in self.roster.values()} if self.device_history else {},
+        )
+
+    def attendance_row(self, student_id: str) -> dict:
+        """שורה בטבלת המרצה. טביעת המכשיר והעובדות הגולמיות לא נשלחות לדפדפן."""
+        student, record = self.roster[student_id], self.records.get(student_id)
+        return {
+            "student_id": student.id,
+            "student_name": student.student_name,
+            "group": student.group,
+            "status": record.status if record else "ABSENT",
+            "verification_level": record.verification_level if record else "",
+            "trust_score": record.trust_score if record else None,
+            "trust_status": record.trust_status.value if record else "",
+            "checked_in_at": record.checked_in_at if record else "",
+        }
+
+    def attendance_event(self, record: AttendanceRecord) -> dict:
+        return {"type": "attendance", "student": self.attendance_row(record.student_id), "metrics": self.metrics()}
 
     def metrics(self) -> dict:
         """מדדי מהירות הרישום. סימון ידני של המרצה אינו נספר, כדי לא לעוות את הזמן."""

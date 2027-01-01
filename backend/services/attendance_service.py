@@ -8,6 +8,7 @@ from pathlib import Path
 
 from interfaces.repository import IDataRepository
 from interfaces.strategies import IExportStrategy, IHeadcountStrategy, ISuspicionStrategy
+from models.anti_cheat import RequestOrigin
 from models.domain import (
     AttendanceRecord, ClassSession, Course, Enrollment, SessionStatus, VerificationLevel,
 )
@@ -16,6 +17,7 @@ from models.exceptions import (
     SessionClosedError, ValidationError,
 )
 from repositories.query import equals, new_record_id, stable_record_id
+from services.anti_cheat_service import AntiCheatService
 from services.live_session import LiveSession, utc_now
 from services.realtime_hub import RealtimeHub
 from services.write_queue import WriteQueue
@@ -63,6 +65,7 @@ class AttendanceService:
         headcount_strategy: IHeadcountStrategy,
         suspicion_strategy: ISuspicionStrategy,
         export_strategies: dict[str, IExportStrategy],
+        anti_cheat: AntiCheatService,
         device_secret: str,
         uploads_dir: Path,
     ):
@@ -72,6 +75,7 @@ class AttendanceService:
         self.headcount_strategy = headcount_strategy
         self.suspicion_strategy = suspicion_strategy
         self.export_strategies = export_strategies
+        self.anti_cheat = anti_cheat
         self._device_secret = device_secret.encode("utf-8")
         self._uploads_dir = uploads_dir
         self._live: dict[str, LiveSession] = {}
@@ -97,9 +101,10 @@ class AttendanceService:
                 opened_at=utc_now(),
             )
             # הרשימה נטענת כבר עכשיו, כדי שהסטודנט הראשון לא ימתין לה
-            roster = await asyncio.to_thread(self._load_roster, course.id)
+            live = LiveSession(session, course, await asyncio.to_thread(self._load_roster, course.id))
+            live.device_history = await asyncio.to_thread(self._load_device_history, course.id, session.id)
             # נכנס לזיכרון לפני מסד הנתונים, כדי שלעולם לא יהיו שני עותקים חיים של אותו שיעור
-            self._remember(LiveSession(session, course, roster))
+            self._remember(live)
             try:
                 await asyncio.to_thread(self.repo.create_record, "sessions", session.to_dict())
             except BaseException:
@@ -114,10 +119,14 @@ class AttendanceService:
                 return self._closed_summary(live)
             # מרגע זה אין רישומים חדשים, ולכן ה-flush מכסה את כולם
             live.session.status = SessionStatus.CLOSED.value
+            self.anti_cheat.refresh(live)
 
+        if final_headcount is None:
+            # סגירה בלי מספר אינה מבטלת ספירה שכבר נעשתה מהתמונה
+            final_headcount = live.session.ai_headcount or len(live.records)
         changes = {
             "status": SessionStatus.CLOSED.value,
-            "final_headcount": len(live.records) if final_headcount is None else final_headcount,
+            "final_headcount": final_headcount,
             "closed_at": utc_now(),
         }
         try:
@@ -128,6 +137,7 @@ class AttendanceService:
             raise
         live.session.final_headcount = changes["final_headcount"]
         live.session.closed_at = changes["closed_at"]
+        await self.headcount_changed(session_id)
 
         self.hub.publish(self.hub.lecturer_channel(session_id), {"type": "session_closed"})
         self.hub.publish(self.hub.student_channel(session_id), {"type": "session_closed"})
@@ -205,7 +215,19 @@ class AttendanceService:
             live.votes.setdefault(vote["poll_id"], {})[vote["student_id"]] = _vote_view(vote)
         active = self.repo.get_records("polls", equals(session_id=session_id, status="active"), "-created")
         live.active_poll = _poll_view(active[0]) if active else None
+        live.device_history = self._load_device_history(course["id"], session_id)
+        live.challenges = [
+            history_view(c) for c in self.repo.get_records("challenges", in_session, "started_at")
+            if c["status"] == "resolved"  # אתגר שנקטע בהפעלה מחדש לא הושלם, ואינו נזקף לחובת איש
+        ]
         return live
+
+    def _load_device_history(self, course_id: str, current_session_id: str) -> dict[str, set[str]]:
+        history: dict[str, set[str]] = {}
+        for record in self.repo.get_records("attendance", equals(course_id=course_id)):
+            if record.get("device_hash") and record["session_id"] != current_session_id:
+                history.setdefault(record["student_id"], set()).add(record["device_hash"])
+        return history
 
     def _load_roster(self, course_id: str) -> list[Enrollment]:
         return [Enrollment.from_record(r) for r in self.repo.get_records("enrollments", equals(course_id=course_id))]
@@ -242,6 +264,12 @@ class AttendanceService:
         self._require_open_with_code(live, class_code)
         return live.display_names()
 
+    async def scan_qr(self, session_id: str, class_code: str, rolling_token: str, device: str) -> str:
+        """מחליף את הטוקן שבקוד ה-QR בכרטיס סריקה למכשיר הזה. ריק אם הקוד כבר התחלף."""
+        live = await self.live(session_id)
+        self._require_open_with_code(live, class_code)
+        return self.anti_cheat.exchange_token(live, rolling_token, self._hash_device(live.course, device))
+
     async def check_in(
         self,
         session_id: str,
@@ -249,22 +277,33 @@ class AttendanceService:
         student_name: str = "",
         student_id: str = "",
         device_id: str = "",
+        device_fingerprint: str = "",
+        rolling_token: str = "",
+        scan_ticket: str = "",
+        origin: RequestOrigin | None = None,
     ) -> tuple[bool, AttendanceRecord]:
         """
         רישום אידמפוטנטי. מחזיר (האם נרשם עכשיו, הרשומה): לחיצה כפולה או ניסיון חוזר
-        מהטלפון מקבלים את הרשומה הקיימת.
+        מהטלפון מקבלים את הרשומה הקיימת, גם אם קוד ה-QR כבר התחלף מאז.
         """
         live = await self.live(session_id)
+        # טביעת האצבע זהה גם בגלישה פרטית. המזהה האקראי הוא גיבוי לדפדפן שלא שלח אותה
+        device_hash = self._hash_device(live.course, device_fingerprint or device_id)
         async with live.lock:
             self._require_open_with_code(live, class_code)
-            student = live.find_student(student_id, student_name) or self._self_enroll(live, student_name)
-            existing = live.records.get(student.id)
+            student = live.find_student(student_id, student_name)
+            existing = live.records.get(student.id) if student else None
             if existing:
                 return False, existing
-            record = self._add_record(
-                live, student, VerificationLevel.REGISTERED, self._hash_device(live.course, device_id)
-            )
+            facts = self.anti_cheat.admit(live, rolling_token, scan_ticket, device_hash, origin)
+            student = student or self._self_enroll(live, student_name)
+            record = self._add_record(live, student, VerificationLevel.REGISTERED, device_hash, facts.to_dict())
         return True, record
+
+    def is_same_device(self, live: LiveSession, record: AttendanceRecord, device: str) -> bool:
+        return bool(record.device_hash) and hmac.compare_digest(
+            record.device_hash, self._hash_device(live.course, device)
+        )
 
     async def manual_override(self, session_id: str, student_id: str) -> AttendanceRecord:
         live = await self.live(session_id)
@@ -278,7 +317,7 @@ class AttendanceService:
 
     async def attendance_view(self, session_id: str) -> dict:
         live = await self.live(session_id)
-        rows = [_attendance_row(s, live.records.get(s.id)) for s in live.roster.values()]
+        rows = [live.attendance_row(student_id) for student_id in live.roster]
         rows.sort(key=lambda row: row["student_name"])
         return {
             "session": live.session.to_dict(),
@@ -286,6 +325,7 @@ class AttendanceService:
             "students": rows,
             "messages": live.messages,
             "poll": live.active_poll,
+            "rolling_qr": self.anti_cheat.rolling_token(live),
         }
 
     @staticmethod
@@ -309,7 +349,12 @@ class AttendanceService:
         return student
 
     def _add_record(
-        self, live: LiveSession, student: Enrollment, level: VerificationLevel, device_hash: str = ""
+        self,
+        live: LiveSession,
+        student: Enrollment,
+        level: VerificationLevel,
+        device_hash: str = "",
+        facts: dict | None = None,
     ) -> AttendanceRecord:
         record = AttendanceRecord(
             # מזהה קבוע לכל (שיעור, סטודנט): גם מסד הנתונים עצמו לא יקבל רישום כפול
@@ -322,18 +367,16 @@ class AttendanceService:
             verification_level=level.value,
             device_hash=device_hash,
             checked_in_at=utc_now(),
+            checkin_facts=facts or {},
         )
         live.records[student.id] = record
+        self.anti_cheat.refresh(live, unsaved=record)
         self.writes.create("attendance", record.id, record.to_dict(), scope=live.session.id)
         self._publish_attendance(live, record)
         return record
 
     def _publish_attendance(self, live: LiveSession, record: AttendanceRecord) -> None:
-        self.hub.publish(self.hub.lecturer_channel(live.session.id), {
-            "type": "attendance",
-            "student": _attendance_row(live.roster.get(record.student_id), record),
-            "metrics": live.metrics(),
-        })
+        self.hub.publish(self.hub.lecturer_channel(live.session.id), live.attendance_event(record))
 
     def _hash_device(self, course: Course, device_id: str) -> str:
         """מזהה המכשיר הגולמי לא נשמר לעולם. במצב פרטיות הגיבוב שונה בכל קורס, ואי אפשר לעקוב בין קורסים."""
@@ -450,13 +493,13 @@ class AttendanceService:
         return record
 
     def _mark_active(self, live: LiveSession, record: AttendanceRecord) -> None:
-        if record.verification_level != VerificationLevel.REGISTERED.value:
-            return
-        record.verification_level = VerificationLevel.VERIFIED_ACTIVE.value
-        self.writes.update(
-            "attendance", record.id, {"verification_level": record.verification_level}, scope=live.session.id
-        )
-        self._publish_attendance(live, record)
+        if record.verification_level == VerificationLevel.REGISTERED.value:
+            record.verification_level = VerificationLevel.VERIFIED_ACTIVE.value
+            self.writes.update(
+                "attendance", record.id, {"verification_level": record.verification_level}, scope=live.session.id
+            )
+            self._publish_attendance(live, record)
+        self.anti_cheat.refresh(live)  # השתתפות מחזירה אמון
 
     # ==========================================
     # בקרת נוכחות: ספירת ראשים מתמונה + דרגות חשד
@@ -503,6 +546,12 @@ class AttendanceService:
         students.sort(key=lambda s: (LEVEL_ORDER.get(s["level"], 9), s["student_name"]))
         return AuditResult(report, students)
 
+    async def headcount_changed(self, session_id: str) -> None:
+        """הספירה עודכנה: אם נרשמו יותר מהנוכחים, השיעור נכנס למצב בקרה והמרצה מקבל התראה."""
+        live = await self.live(session_id)
+        async with live.lock:
+            self.anti_cheat.refresh(live)
+
     # ==========================================
     # ייצוא
     # ==========================================
@@ -519,24 +568,19 @@ class AttendanceService:
 
 
 # ---------- המרות לתצוגה ----------
-def _attendance_row(student: Enrollment, record: AttendanceRecord | None) -> dict:
-    return {
-        "student_id": student.id,
-        "student_name": student.student_name,
-        "group": student.group,
-        "status": record.status if record else "ABSENT",
-        "verification_level": record.verification_level if record else "",
-        "trust_score": record.trust_score if record else None,
-        "checked_in_at": record.checked_in_at if record else "",
-    }
-
-
 def _message_view(message: dict) -> dict:
     return {k: message.get(k, "") for k in ("id", "student_id", "student_name", "text")}
 
 
 def _vote_view(vote: dict) -> dict:
     return {k: vote.get(k, "") for k in ("student_id", "student_name", "answer")}
+
+
+def history_view(challenge: dict) -> dict:
+    """אתגר שהסתיים, בלי השדות הפנימיים של מסד הנתונים."""
+    return {
+        k: challenge[k] for k in ("id", "target", "target_mode", "duration_seconds", "started_at", "results")
+    }
 
 
 def _poll_view(poll: dict) -> dict:

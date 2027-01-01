@@ -18,6 +18,10 @@ class InvalidCredentialsError(DomainError):
     """נזרקת כאשר קוד כיתתי, סיסמה או טוקן שגויים."""
 
 
+class StaleQrError(DomainError):
+    """נזרקת במצב מחמיר כאשר קוד ה-QR המתחלף פג, חסר או מזויף."""
+
+
 class ResourceNotFoundError(DomainError):
     """נזרקת כאשר ישות מבוקשת לא נמצאה, או שאינה שייכת למרצה המבקש."""
 

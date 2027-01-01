@@ -11,7 +11,7 @@ MAX_NAME_LENGTH = 200
 MAX_CODE_LENGTH = 50
 # הסדר חשוב: הקורס עצמו נמחק אחרון, כך שמחיקה שנקטעה ניתנת להרצה חוזרת
 COURSE_COLLECTIONS = (
-    "poll_votes", "polls", "messages", "summaries", "attendance", "homework_reviews",
+    "challenges", "poll_votes", "polls", "messages", "summaries", "attendance", "homework_reviews",
     "repos", "sessions", "enrollments",
 )
 

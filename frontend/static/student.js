@@ -3,8 +3,10 @@
 const params = new URLSearchParams(location.search);
 const sessionId = params.get('session') || '';
 let classCode = (params.get('code') || '').toUpperCase();
+const rollingToken = params.get('qr') || '';
 let session = null;
-let me = null;  // { student_id, student_name }
+let me = null;  // { student_id, student_name, student_token }
+let socket = null;
 
 // ---------- אחסון מקומי ----------
 const store = {
@@ -18,6 +20,7 @@ const store = {
 };
 const identityKey = () => `classpulse:identity:${session.course_id}`;
 const presenceKey = () => `classpulse:present:${session.id}`;
+const ticketKey = () => `classpulse:scan:${sessionId}`;
 const PENDING_KEY = 'classpulse:pending_messages';
 const VOTED_KEY = 'classpulse:voted_polls';
 
@@ -33,6 +36,27 @@ function deviceId() {
 // ---------- רישום ----------
 const CHECKIN_ATTEMPTS = 6;
 
+// הקוד שנסרק תקף שניות בודדות, ולכן הוא מוחלף מיד בכרטיס סריקה שתקף בזמן בחירת השם.
+// הכרטיס נשמר, כדי שרענון של הדף לא ייחשב כסריקה ישנה.
+async function exchangeScan() {
+  if (!rollingToken || !classCode) return;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await request(`/api/sessions/${encodeURIComponent(sessionId)}/scan`, {
+        method: 'POST',
+        body: toForm({ class_code: classCode, rolling_token: rollingToken, device_fingerprint: deviceFingerprint() }),
+      });
+      const { scan_ticket: ticket } = await res.json();
+      if (ticket) store.write(ticketKey(), ticket);
+      return;
+    } catch (err) {
+      if (!err.isTransient) return;
+      await sleep(backoffMs(attempt));
+    }
+  }
+}
+const scanned = exchangeScan();
+
 function feedback(text, kind = '') {
   const box = $('feedback');
   box.hidden = !text;
@@ -42,11 +66,16 @@ function feedback(text, kind = '') {
 
 // ניסיון חוזר שקט. השרת מזהה רישום כפול, ולכן בטוח לשלוח שוב גם אם התשובה הקודמת אבדה.
 async function sendCheckIn(fields) {
+  await scanned;
   for (let attempt = 0; ; attempt++) {
     try {
       const res = await request('/api/attendance/checkin', {
         method: 'POST',
-        body: toForm({ session_id: sessionId, class_code: classCode, device_id: deviceId(), ...fields }),
+        body: toForm({
+          session_id: sessionId, class_code: classCode, device_id: deviceId(),
+          device_fingerprint: deviceFingerprint(), rolling_token: rollingToken,
+          scan_ticket: store.read(ticketKey(), ''), ...fields,
+        }),
       });
       return await res.json();
     } catch (err) {
@@ -61,9 +90,10 @@ async function checkIn(button, fields) {
   button.disabled = true;
   feedback('');
   try {
-    const { record } = await sendCheckIn(fields);
-    me = { student_id: record.student_id, student_name: record.student_name };
-    store.write(identityKey(), me);
+    const { record, student_token: token } = await sendCheckIn(fields);
+    const identity = { student_id: record.student_id, student_name: record.student_name };
+    store.write(identityKey(), identity);
+    me = { ...identity, student_token: token };
     store.write(presenceKey(), me);
     enterClass();
   } catch (err) {
@@ -215,9 +245,25 @@ function enterClass() {
   $('student-greeting').textContent = `שלום, ${me.student_name}`;
   renderPoll(null);
   syncPendingMessages();
-  liveSocket(`/ws/student/${encodeURIComponent(sessionId)}`, {
-    onEvent: event => { if (event.type === 'poll') renderPoll(event.poll); },
+  show('identity-warning', !me.student_token);
+  socket = liveSocket(`/ws/student/${encodeURIComponent(sessionId)}`, {
+    hello: () => me.student_token && { type: 'hello', student_token: me.student_token, state: document.visibilityState },
+    onEvent: event => {
+      if (event.type === 'poll') renderPoll(event.poll);
+      else if (event.type === 'challenge_prompt') showChallenge(event, answerChallenge);
+      else if (event.type === 'challenge_result') showChallengeResult(event.challenge_id, event.result);
+    },
   });
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (me?.student_token) socket?.send({ type: 'visibility', state: document.visibilityState });
+});
+
+async function answerChallenge(challengeId, answer) {
+  const url = `/api/sessions/${encodeURIComponent(sessionId)}/challenge/${encodeURIComponent(challengeId)}/respond`;
+  const res = await request(url, { method: 'POST', body: toForm({ student_token: me.student_token, answer }) });
+  return (await res.json()).result;
 }
 
 async function init() {

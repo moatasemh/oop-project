@@ -34,6 +34,10 @@ def _date(name: str) -> dict:
     return {"name": name, "type": "date", "required": False}
 
 
+def _json(name: str, required: bool = False) -> dict:
+    return {"name": name, "type": "json", "required": required}
+
+
 TIMESTAMPS = [
     {"name": "created", "type": "autodate", "onCreate": True, "onUpdate": False},
     {"name": "updated", "type": "autodate", "onCreate": True, "onUpdate": True},
@@ -80,6 +84,18 @@ COLLECTIONS: dict[str, list[dict]] = {
         _number("trust_score"),
         _text("device_hash"),
         _date("checked_in_at"),
+        _json("audit_evidence"),
+        _json("checkin_facts"),
+    ],
+    "challenges": [
+        _text("session_id", required=True),
+        _text("course_id", required=True),
+        _text("status", required=True),
+        _text("target", required=True),
+        _text("target_mode", required=True),
+        _number("duration_seconds"),
+        _date("started_at"),
+        _json("results"),
     ],
     "messages": [
         _text("session_id", required=True),
@@ -93,7 +109,7 @@ COLLECTIONS: dict[str, list[dict]] = {
         _text("session_id", required=True),
         _text("course_id", required=True),
         _text("question", required=True),
-        {"name": "options", "type": "json", "required": True},
+        _json("options", required=True),
         _text("status", required=True),
     ],
     "poll_votes": [
@@ -130,7 +146,11 @@ INDEXES: dict[str, list[str]] = {
         "CREATE INDEX `idx_sessions_course` ON `sessions` (`course_id`)",
         "CREATE INDEX `idx_sessions_code` ON `sessions` (`class_code`, `status`)",
     ],
-    "attendance": ["CREATE INDEX `idx_attendance_session` ON `attendance` (`session_id`)"],
+    "attendance": [
+        "CREATE INDEX `idx_attendance_session` ON `attendance` (`session_id`)",
+        "CREATE INDEX `idx_attendance_course` ON `attendance` (`course_id`)",
+    ],
+    "challenges": ["CREATE INDEX `idx_challenges_session` ON `challenges` (`session_id`)"],
     "messages": ["CREATE INDEX `idx_messages_session` ON `messages` (`session_id`)"],
     "polls": ["CREATE INDEX `idx_polls_session` ON `polls` (`session_id`)"],
     "poll_votes": ["CREATE INDEX `idx_poll_votes_session` ON `poll_votes` (`session_id`)"],

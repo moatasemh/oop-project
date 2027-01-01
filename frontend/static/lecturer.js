@@ -7,7 +7,7 @@ const getToken = () => sessionStorage.getItem(TOKEN_KEY);
 let courses = [];
 let course = null;
 let session = null;
-let closeSocket = null;
+let socket = null;
 let poll = null;
 let metrics = null;
 const students = new Map();  // student_id -> שורת נוכחות
@@ -226,8 +226,9 @@ onSubmit('open-session-form', async () => {
 });
 
 function leaveSession() {
-  closeSocket?.();
-  closeSocket = null;
+  socket?.close();
+  socket = null;
+  resetTrustPanel();
   session = null;
   poll = null;
   metrics = null;
@@ -245,7 +246,7 @@ async function enterSession(sessionId) {
   $('final-headcount').value = '';
   renderQr(sessionId);
   // האירוע הראשון מגיע אחרי שההרשמה לעדכונים פעילה, ואז נטען מצב מלא: כך שום רישום לא מתפספס
-  closeSocket = liveSocket(`/ws/lecturer/${sessionId}`, {
+  socket = liveSocket(`/ws/lecturer/${sessionId}`, {
     hello: () => ({ token: getToken() }),
     onEvent: handleEvent,
     onStatus: connected => { $('live-status').textContent = connected ? 'מחובר, מתעדכן בזמן אמת' : 'החיבור נותק, מתחבר מחדש...'; },
@@ -255,7 +256,8 @@ async function enterSession(sessionId) {
 function handleEvent(event) {
   if (heldEvents && event.type !== 'ready') heldEvents.push(event);
   else if (event.type === 'ready') refreshAttendance().catch(err => notify(err.message, 'bad'));
-  else if (event.type === 'attendance') { students.set(event.student.student_id, event.student); metrics = event.metrics; renderStudent(event.student); renderMetrics(); }
+  else if (handleTrustEvent(event)) return;
+  else if (event.type === 'attendance') { students.set(event.student.student_id, event.student); metrics = event.metrics; renderStudent(event.student); renderMetrics(); scheduleAudit(); }
   else if (event.type === 'message') addMessage(event.message);
   else if (event.type === 'vote' && event.poll_id === poll?.id) { votes.set(event.vote.student_id, event.vote); renderPoll(); }
   else if (event.type === 'session_closed') { session.status = 'closed'; renderSession(); }
@@ -285,6 +287,8 @@ async function loadAttendance() {
   await setPoll(view.poll);
   renderSession();
   renderMetrics();
+  setQrToken(view.rolling_qr);
+  await loadAudit();
 }
 
 function renderSession() {
@@ -293,6 +297,7 @@ function renderSession() {
   $('class-code').textContent = session.class_code;
   show('projector', open);
   show('close-form', open);
+  $('session-mode').value = course.anti_cheat_mode;
 }
 
 function renderMetrics() {
@@ -304,7 +309,10 @@ function renderMetrics() {
   $('roster-size').textContent = metrics.roster_size;
 }
 
-const LEVEL_NAMES = { REGISTERED: 'נרשם', VERIFIED_ACTIVE: 'פעיל', MANUAL_OVERRIDE: 'סימון ידני' };
+const LEVEL_NAMES = {
+  REGISTERED: 'נרשם', VERIFIED_ACTIVE: 'פעיל', MANUAL_OVERRIDE: 'סימון ידני',
+  VERIFIED_LIVE: 'אומת באתגר', FLAGGED_UNVERIFIED: 'לא אומת באתגר',
+};
 
 function renderStudent(student) {
   const present = student.status === 'PRESENT';
@@ -313,6 +321,7 @@ function renderStudent(student) {
     el('td', {}, student.group || '-'),
     el('td', {}, el('strong', {}, present ? 'נוכח' : 'נעדר')),
     el('td', {}, LEVEL_NAMES[student.verification_level] || '-'),
+    el('td', {}, present ? trustBadge(student) : '-'),
     el('td', {}, present ? '' : el('button', {
       type: 'button', className: 'small outline', onclick: e => markPresent(e.target, student.student_id),
     }, 'סמן נוכח')),
@@ -329,7 +338,6 @@ async function markPresent(button, studentId) {
 
 async function renderQr(sessionId) {
   let base = location.origin;
-  $('qrcode').replaceChildren();
   $('access-url').textContent = 'מכין קישור...';
   // המנהרה הציבורית עולה כמה שניות אחרי השרת. בלעדיה הקישור המקומי עובד רק ברשת הזו
   for (let attempt = 0; attempt < 8; attempt++) {
@@ -337,18 +345,10 @@ async function renderQr(sessionId) {
     if (session?.id !== sessionId) return;
     if (url) { base = url; break; }
     if (location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') break;
-    if (attempt === 0) drawQr(base);
+    if (attempt === 0) setQrBase(base);
     await sleep(1500);
   }
-  if (session?.id === sessionId) drawQr(base);
-}
-
-function drawQr(base) {
-  const query = new URLSearchParams({ session: session.id, code: session.class_code });
-  const url = `${base}/student?${query}`;
-  $('access-url').textContent = url;
-  $('qrcode').replaceChildren();
-  if (window.QRCode) new QRCode($('qrcode'), { text: url, width: 220, height: 220 });
+  if (session?.id === sessionId) setQrBase(base);
 }
 
 onSubmit('close-form', async () => {
