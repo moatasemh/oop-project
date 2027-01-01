@@ -4,6 +4,8 @@
 **Assignment:** Ex2 — Vibe Coding & Deep Designing: Web-Based Teaching Tool  
 
 ---
+> **Try it without installing anything twice:** start the server and open `/sandbox`. One screen shows the lecturer view beside two student phones. See [Landing Page, Sandbox & Readiness Suite](#landing-page-sandbox--readiness-suite).
+
 > **New to Smart Classroom?** For a quick, visual walkthrough of the entire classroom experience—designed for any reader with zero technical background—**[open the 3-Page Product Overview Presentation](./smart_classroom_presentation.pdf)**.
 
 ## 1. Problem Statement & Motivation
@@ -96,6 +98,31 @@ Everything below is pushed over the existing WebSockets. Students act over HTTP 
 * **Poll votes are not anonymous:** they count as proof of participation. The names stay hidden until the lecturer opens the list, because that screen is usually projected.
 * **Restart:** confusion presses live in memory until the lesson ends, so a server restart in the middle of a lesson loses them. Votes and exit tickets are saved as they arrive.
 
+### Landing Page, Sandbox & Readiness Suite
+
+* **`/`** is the product page: what the system does, a how-to for lecturers and students, live totals from `GET /api/stats/public`, and self-hosting steps. Put a recording at `demo_assets/demo_walkthrough.mp4` and it replaces the storyboard in the video section.
+* **`/sandbox`** needs no account and no second device. `POST /api/sandbox/bootstrap` creates a temporary course with 50 fictional students and returns a token that reaches that course only. The page can simulate 40 students in class plus 10 cheaters, start the 7-second challenge on the suspect's phone, run polls, close the lesson and write a brief.
+
+| Endpoint | Who | Purpose |
+| :--- | :--- | :--- |
+| `POST /api/sandbox/bootstrap` | Anyone, 5 new sandboxes per minute per IP | Create, resume or reset a sandbox |
+| `POST /api/sandbox/{id}/simulate-cheaters` | Sandbox token | 50 check-ins and a head count of 40 |
+| `POST /api/sandbox/{id}/challenge`, `/polls`, `/students/{persona}/checkin` | Sandbox token | The page's other controls |
+| `POST /api/sessions/{id}/headcount` | Lecturer | Enter a head count without a classroom photo |
+
+* **Isolation:** a sandbox token is refused on every route that is not on an explicit allow-list, and on any course but its own. Sandboxes belong to a service account nobody can log in to, expire after an hour, are left out of the public totals and never call Gemini.
+* **Behind a reverse proxy:** set `TRUSTED_PROXIES` to include your proxy. Otherwise every visitor appears to come from one address, so they share one sandbox rate limit and the network-outlier signal has nothing to compare.
+
+**Readiness and red-team suite.** `scripts/classroom_readiness_suite.py` drives a running server over real HTTP and WebSockets: 80 simultaneous check-ins, double-taps and dropped connections, rolling-QR timing, 40 students against 10 scripted cheaters, and one full lesson. It needs only the packages in `backend/requirements.txt`, takes about 80 seconds, and exits non-zero when an SLA fails.
+
+```bash
+.venv/Scripts/python.exe scripts/classroom_readiness_suite.py --url http://localhost:8080 --report docs/READINESS_REPORT.md
+```
+
+* It deletes every course it creates. Without `--email` and `--password` it registers a throwaway lecturer account, which stays on the server.
+* Latency limits follow the host: 500 ms (p95) for `localhost`, 1500 ms otherwise.
+* The latest run is in [`docs/READINESS_REPORT.md`](docs/READINESS_REPORT.md), which also states what that run did not cover.
+
 ### High-Concurrency Check-In
 1. The session's roster and attendance are held in memory (`LiveSession`), and an `asyncio.Lock` per session makes "already checked in?" and "check in" one atomic step.
 2. The student gets an answer immediately. The database write goes to a `WriteQueue` with a single writer, which retries with backoff while PocketBase is unavailable.
@@ -159,12 +186,16 @@ oop-project/
 │   ├── Dockerfile
 │   └── requirements.txt
 ├── frontend/
+│   ├── landing.html                   # Product page (/)
+│   ├── sandbox.html                   # Split-screen demo (/sandbox)
 │   ├── lecturer.html                  # Login, registration and live dashboard
 │   ├── student.html                   # Student mobile page (/student)
-│   └── static/                        # common.js, charts.js, lecturer(-*).js, student(-*).js, app.css
+│   └── static/                        # common.js, charts.js, landing.js, sandbox(-*).js, lecturer(-*).js, student(-*).js, *.css
 ├── demo_assets/
 │   └── students.csv                   # 60 fictional students for the demo course
 ├── docs/                              # Software engineering deliverables
+├── scripts/
+│   └── classroom_readiness_suite.py   # Load, chaos and red-team checks against a running server
 ├── .env.example                       # Environment variables template
 ├── Caddyfile                          # Reverse proxy rules
 ├── docker-compose.yml                 # Multi-container orchestration
@@ -180,6 +211,7 @@ The suite runs over an in-memory repository (`fakes.py`) that can simulate slow 
 * **`test_anti_cheat.py`:** Every trust signal, the challenge, and a simulated class of 40 students and 10 cheaters. Add `-rP` to print its recall and false positive rate.
 * **`test_polls_pulse_feedback.py`:** One-click polls, confusion decay and cooldown, exit tickets, briefs with and without Gemini, trends and public statistics.
 * **`test_frontend.py`:** No `innerHTML`, no inline scripts, every element used by the scripts exists in its page.
+* **`test_landing_and_sandbox.py`:** Landing and sandbox pages under the CSP, sandbox isolation and rate limit, the 40+10 simulation, and the readiness suite against a real server.
 * **`test_write_queue.py`:** Ordering, retry, rejection and flush timeout of the write queue.
 * **`test_persistence.py`:** Pagination beyond 500 records, token renewal, filter injection, and schema creation and upgrade.
 * **`test_auth.py`**, **`test_services.py`**, **`test_strategies.py`**, **`test_facade_and_repos.py`:** Passwords and tokens, business rules, algorithms, homework comparison.
@@ -236,8 +268,9 @@ docker compose up -d --build
 ```
 
 ### 3. Access Endpoints
-* **Lecturer Login:** `http://localhost:8080/`
-* **Lecturer Dashboard:** `http://localhost:8080/lecturer`
+* **Product Page:** `http://localhost:8080/`
+* **Sandbox Demo:** `http://localhost:8080/sandbox`
+* **Lecturer Login & Dashboard:** `http://localhost:8080/lecturer`
 * **Student Mobile View (Local):** `http://localhost:8080/student` is opened through the QR code on the lecturer dashboard, which carries the session and class code
 
 ### 4. Running Automated Tests & Demo Load Scripts
@@ -259,7 +292,7 @@ docker compose up -d --build
 Follow these steps to run a complete end-to-end demonstration of the Smart Classroom system.
 
 ### Step 1: Lecturer Setup & Session Initiation
-1. Open `http://localhost:8080/` and log in with the demo account (`demo@classpulse.edu` / `demo1234`), or register a new one.
+1. Open `http://localhost:8080/lecturer` and log in with the demo account (`demo@classpulse.edu` / `demo1234`), or register a new one.
 2. On the dashboard, click **"פתח רישום נוכחות"** (Open Attendance).
    - *Note: The demo account comes with a course of 60 fictional students. For other courses, upload a CSV roster.*
 3. A dynamic QR code, a 6-character class code, and a live counter with the check-in speed will appear on the screen (for projector display).
