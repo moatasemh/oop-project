@@ -41,7 +41,8 @@ class PocketBaseRepository(IDataRepository):
                 return self._token
             except requests.RequestException as exc:
                 logger.error("PocketBase superuser authentication failed: %s", exc)
-                raise ExternalServiceError("כשל באימות מול מסד הנתונים.", _status_of(exc)) from exc
+                # תמיד תקלה זמנית: כתיבה בתור צריכה להמתין לתיקון האימות ולא להיזרק
+                raise ExternalServiceError("כשל באימות מול מסד הנתונים.") from exc
 
     def request(self, method: str, path: str, **kwargs) -> dict:
         """בקשה מאומתת ל-API של PocketBase, עם חידוש טוקן אוטומטי פעם אחת."""
