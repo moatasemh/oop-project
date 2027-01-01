@@ -60,6 +60,7 @@ class Lecturer(Entity):
     email: str
     name: str
     password_hash: str = field(default="", repr=False)
+    course_scope: str = ""  # לא ריק רק בטוקן הדגמה: הגישה מוגבלת לקורס הזה. לא נשמר במסד
 
     def to_dict(self) -> dict:
         """ייצוג לשליחה ללקוח. גיבוב הסיסמה לעולם לא נכלל."""

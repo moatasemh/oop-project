@@ -137,9 +137,9 @@ class FeedbackService:
     # ==========================================
     # תדריך לשיעור הבא
     # ==========================================
-    async def generate_brief(self, session: ClassSession) -> dict:
+    async def generate_brief(self, session: ClassSession, use_ai: bool = True) -> dict:
         evidence = await self.summary(session.id)
-        content, source = await self._compose(evidence)
+        content, source = await self._compose(evidence, use_ai)
         brief = {**content, "source": source, "generated_at": format_time(self._clock())}
         async with self._brief_lock:  # שתי לחיצות יחד לא ינסו ליצור את אותה רשומה
             await asyncio.to_thread(self._save_brief, session, brief)
@@ -149,7 +149,9 @@ class FeedbackService:
         record = await asyncio.to_thread(self._repo.get_record, "session_briefs", _brief_id(session_id))
         return record["content"] if record else None
 
-    async def _compose(self, evidence: dict) -> tuple[dict, str]:
+    async def _compose(self, evidence: dict, use_ai: bool) -> tuple[dict, str]:
+        if not use_ai:
+            return self._fallback_brief.generate(evidence), self._fallback_brief.source
         try:
             content = await asyncio.wait_for(asyncio.to_thread(self._ai_brief.generate, evidence), AI_TIMEOUT_S)
             return content, self._ai_brief.source

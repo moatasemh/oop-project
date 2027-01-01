@@ -62,6 +62,11 @@ class CourseService:
         records = self.repo.get_records("enrollments", equals(course_id=course_id), "student_name")
         return [Enrollment.from_record(r) for r in records]
 
+    def add_students(self, course_id: str, students: list[Enrollment]) -> None:
+        with self._roster_lock:
+            for student in students:
+                self.repo.create_record("enrollments", {**student.to_dict(), "course_id": course_id})
+
     def import_roster(self, course_id: str, csv_text: str) -> dict:
         """
         מוסיף ומעדכן סטודנטים לפי אימייל (ובהיעדרו לפי שם).

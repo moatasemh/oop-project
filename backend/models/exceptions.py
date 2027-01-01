@@ -22,6 +22,10 @@ class StaleQrError(DomainError):
     """נזרקת במצב מחמיר כאשר קוד ה-QR המתחלף פג, חסר או מזויף."""
 
 
+class PermissionDeniedError(DomainError):
+    """המשתמש מזוהה, אבל הפעולה אינה מותרת לטוקן שלו (למשל טוקן של מצב הדגמה)."""
+
+
 class RateLimitedError(DomainError):
     """נזרקת כאשר אותו סטודנט חוזר על פעולה מוקדם מדי."""
 

@@ -14,8 +14,9 @@ STATS_TTL_S = 300  # הנתיב ציבורי, ולכן אסור שכל בקשה 
 class AnalyticsService:
     """מגמות לאורך שיעורי הקורס, ונתוני שימוש כלליים לדף הבית."""
 
-    def __init__(self, repo: IDataRepository, writes: WriteQueue):
+    def __init__(self, repo: IDataRepository, writes: WriteQueue, hidden_lecturer_id: str = ""):
         self._repo = repo
+        self._hidden_lecturer_id = hidden_lecturer_id  # מרצה ההדגמה: נתונים מדומים אינם שימוש
         self._writes = writes
         self._stats: dict | None = None
         self._stats_expire = 0.0
@@ -79,22 +80,32 @@ class AnalyticsService:
             return self._stats
 
     def _count_usage(self) -> dict:
-        sessions = self._repo.get_records("sessions")
+        hidden = self._hidden_lecturer_id
+        hidden_courses = [
+            c["id"] for c in (self._repo.get_records("courses", equals(lecturer_id=hidden)) if hidden else [])
+        ]
+        sessions = [s for s in self._repo.get_records("sessions") if s.get("lecturer_id") != hidden]
         speeds = [
             s["checkin_seconds"] for s in sessions
             if s.get("status") == SessionStatus.CLOSED.value and s.get("checkin_seconds")
         ]
-        checkins = self._repo.count_records("attendance")
         # מאומת: כל רישום, מלבד מי שנכשל באתגר החי או לא ענה לו
-        rejected = self._repo.count_records(
-            "attendance", equals(verification_level=VerificationLevel.FLAGGED_UNVERIFIED.value)
-        )
+        rejected = {"verification_level": VerificationLevel.FLAGGED_UNVERIFIED.value}
+        checkins = self._count_without("attendance", hidden_courses)
         return {
-            "total_lecturers": self._repo.count_records("lecturers"),
+            "total_lecturers": self._repo.count_records("lecturers")
+            - bool(hidden and self._repo.get_record("lecturers", hidden)),
             "active_lecturers": len({s.get("lecturer_id") for s in sessions}),
-            "total_courses": self._repo.count_records("courses"),
+            "total_courses": self._repo.count_records("courses") - len(hidden_courses),
             "total_sessions": len(sessions),
             "total_checkins": checkins,
-            "verified_checkins": checkins - rejected,
+            "verified_checkins": checkins - self._count_without("attendance", hidden_courses, **rejected),
             "avg_checkin_seconds": round(sum(speeds) / len(speeds), 1) if speeds else None,
         }
+
+    def _count_without(self, collection: str, hidden_courses: list[str], **conditions: str) -> int:
+        total = self._repo.count_records(collection, equals(**conditions))
+        return total - sum(
+            self._repo.count_records(collection, equals(course_id=course_id, **conditions))
+            for course_id in hidden_courses
+        )

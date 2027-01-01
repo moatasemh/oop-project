@@ -608,6 +608,17 @@ class AttendanceService:
         students.sort(key=lambda s: (LEVEL_ORDER.get(s["level"], 9), s["student_name"]))
         return AuditResult(report, students)
 
+    async def set_headcount(self, session_id: str, count: int) -> None:
+        """ספירה ידנית בזמן השיעור, למשל כשאין תמונה. נכנסת למצב בקרה אם נרשמו יותר."""
+        live = await self.live(session_id)
+        if not live.session.is_open:
+            raise SessionClosedError("השיעור הסתיים.")
+        changes = {"ai_headcount": count, "final_headcount": count}
+        await asyncio.to_thread(self.repo.update_record, "sessions", session_id, changes)
+        for name, value in changes.items():
+            setattr(live.session, name, value)
+        await self.headcount_changed(session_id)
+
     async def headcount_changed(self, session_id: str) -> None:
         """הספירה עודכנה: אם נרשמו יותר מהנוכחים, השיעור נכנס למצב בקרה והמרצה מקבל התראה."""
         live = await self.live(session_id)

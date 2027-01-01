@@ -16,8 +16,8 @@ from factory import SystemFactory
 from models.anti_cheat import RequestOrigin
 from models.domain import ClassSession, Course, Lecturer
 from models.exceptions import (
-    ConflictError, DomainError, ExternalServiceError, InvalidCredentialsError, RateLimitedError,
-    ResourceNotFoundError, StaleQrError,
+    ConflictError, DomainError, ExternalServiceError, InvalidCredentialsError, PermissionDeniedError,
+    RateLimitedError, ResourceNotFoundError, StaleQrError,
 )
 from settings import DEMO_VIDEO, FRONTEND_DIR
 
@@ -67,7 +67,7 @@ async def add_security_headers(request: Request, call_next):
 async def domain_exception_handler(request: Request, exc: DomainError):
     status_code, headers = 400, None
     if isinstance(exc, InvalidCredentialsError): status_code = 401
-    elif isinstance(exc, StaleQrError): status_code = 403
+    elif isinstance(exc, (StaleQrError, PermissionDeniedError)): status_code = 403
     elif isinstance(exc, ResourceNotFoundError): status_code = 404
     elif isinstance(exc, ConflictError): status_code = 409
     elif isinstance(exc, RateLimitedError):
@@ -92,26 +92,37 @@ Facade = Annotated[SmartClassFacade, Depends(get_facade)]
 
 
 async def get_current_lecturer(
-    facade: Facade, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]
+    request: Request, facade: Facade,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
 ) -> Lecturer:
     if credentials is None:
         raise InvalidCredentialsError("נדרשת התחברות.")
-    return await facade.authenticate(credentials.credentials)
+    return await facade.authenticate(credentials.credentials, request.method, request.scope["route"].path)
 
 
 CurrentLecturer = Annotated[Lecturer, Depends(get_current_lecturer)]
 
 
 async def get_owned_course(course_id: str, lecturer: CurrentLecturer, facade: Facade) -> Course:
-    return await facade.owned_course(lecturer.id, course_id)
+    return await facade.owned_course(lecturer.id, course_id, lecturer.course_scope)
 
 
 async def get_owned_session(session_id: str, lecturer: CurrentLecturer, facade: Facade) -> ClassSession:
-    return await facade.owned_session(lecturer.id, session_id)
+    return await facade.owned_session(lecturer.id, session_id, lecturer.course_scope)
 
 
 OwnedCourse = Annotated[Course, Depends(get_owned_course)]
 OwnedSession = Annotated[ClassSession, Depends(get_owned_session)]
+
+
+async def get_sandbox_session(session: OwnedSession, lecturer: CurrentLecturer) -> ClassSession:
+    # פעולות ההדגמה יוצרות סטודנטים מדומים, ולכן לעולם אינן רצות על שיעור אמיתי
+    if not lecturer.course_scope:
+        raise PermissionDeniedError("הפעולה זמינה רק במצב הדגמה.")
+    return session
+
+
+SandboxSession = Annotated[ClassSession, Depends(get_sandbox_session)]
 
 
 # ==========================================
@@ -335,8 +346,9 @@ async def feedback_summary(session: OwnedSession, facade: Facade):
 
 
 @app.post("/api/sessions/{session_id}/brief")
-async def generate_brief(session: OwnedSession, facade: Facade):
-    return await facade.generate_brief(session)
+async def generate_brief(session: OwnedSession, lecturer: CurrentLecturer, facade: Facade):
+    # מבקרי הדגמה אנונימיים אינם צורכים את מכסת ה-AI
+    return await facade.generate_brief(session, use_ai=not lecturer.course_scope)
 
 
 @app.get("/api/sessions/{session_id}/brief")
@@ -474,6 +486,45 @@ async def student_compare_repo(session_id: str, student_id: str, my_repo_url: st
 
 
 # ==========================================
+# מצב הדגמה (Sandbox)
+# ==========================================
+class SandboxBootstrapBody(BaseModel):
+    reset: bool = False
+
+
+@app.post("/api/sandbox/bootstrap")
+async def bootstrap_sandbox(
+    request: Request,
+    facade: Facade,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+    body: SandboxBootstrapBody = SandboxBootstrapBody(),
+):
+    """ציבורי ומוגבל בקצב. טוקן הדגמה קודם, אם נשלח, מחזיר את אותה הדגמה."""
+    previous = credentials.credentials if credentials else ""
+    return await facade.bootstrap_sandbox(request_origin(request), previous, body.reset)
+
+
+@app.post("/api/sandbox/{session_id}/simulate-cheaters")
+async def sandbox_simulate(session: SandboxSession, facade: Facade):
+    return await facade.sandbox_simulate(session.id)
+
+
+@app.post("/api/sandbox/{session_id}/challenge", status_code=201)
+async def sandbox_challenge(session: SandboxSession, facade: Facade):
+    return await facade.sandbox_challenge(session.id)
+
+
+@app.post("/api/sandbox/{session_id}/polls", status_code=201)
+async def sandbox_poll(body: QuickPollBody, session: SandboxSession, facade: Facade):
+    return await facade.sandbox_poll(session.id, body.template)
+
+
+@app.post("/api/sandbox/{session_id}/students/{persona}/checkin")
+async def sandbox_check_in(persona: Literal["dana", "yoav"], session: SandboxSession, facade: Facade):
+    return await facade.sandbox_check_in(session.id, persona)
+
+
+# ==========================================
 # WebSockets
 # ==========================================
 @app.websocket("/ws/lecturer/{session_id}")
@@ -483,15 +534,15 @@ async def lecturer_socket(socket: WebSocket, session_id: str):
     await socket.accept()
     try:
         hello = await asyncio.wait_for(socket.receive_json(), WS_AUTH_TIMEOUT_S)
-        lecturer = await facade.authenticate(str(hello["token"]))
-        await facade.owned_session(lecturer.id, session_id)
+        lecturer = await facade.authenticate(str(hello["token"]), "WS", "/ws/lecturer/{session_id}")
+        await facade.owned_session(lecturer.id, session_id, lecturer.course_scope)
     except WebSocketDisconnect:
         return
     except ResourceNotFoundError:
         return await socket.close(WS_NOT_FOUND)
     except ExternalServiceError:
         return await socket.close(WS_TRY_AGAIN)
-    except (InvalidCredentialsError, asyncio.TimeoutError, ValueError, KeyError, TypeError):
+    except (InvalidCredentialsError, PermissionDeniedError, asyncio.TimeoutError, ValueError, KeyError, TypeError):
         return await socket.close(WS_UNAUTHORIZED)
     with facade.lecturer_events(session_id) as events:
         await _stream(socket, events, {"type": "ready"})

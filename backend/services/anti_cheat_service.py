@@ -108,6 +108,14 @@ class AntiCheatService:
             self._save(live, record)
             self.refresh(live)
 
+    def set_absent_since(self, live: LiveSession, student_id: str, since: float | None) -> None:
+        """לרישומים בלי דפדפן שמדווח נוכחות (סטודנטים מדומים). None = נוכח."""
+        record = live.records[student_id]
+        facts = CheckInFacts.from_dict(record.checkin_facts)
+        record.checkin_facts = replace(facts, absent_since=since).to_dict()
+        self._save(live, record)
+        self.refresh(live)
+
     # ==========================================
     # ניקוד
     # ==========================================

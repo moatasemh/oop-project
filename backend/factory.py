@@ -17,8 +17,12 @@ from services.feedback_service import FeedbackService
 from services.github_client import GitHubClient
 from services.insights_service import InsightsService
 from services.job_store import JobStore
+from services.rate_limiter import SlidingWindowRateLimiter
 from services.realtime_hub import RealtimeHub
 from services.repo_comparison_service import RepoComparisonService
+from services.sandbox_service import (
+    RESETS_PER_MINUTE, SANDBOX_LECTURER_ID, SANDBOX_TTL_S, SandboxService,
+)
 from services.session_pulse import SessionPulse
 from services.student_presence import StudentPresenceService
 from services.write_queue import WriteQueue
@@ -117,6 +121,18 @@ class SystemFactory:
             secret=settings.jwt_secret,
             clock=clock,
         )
+        sandbox = SandboxService(
+            auth=auth,
+            courses=courses,
+            attendance=attendance,
+            anti_cheat=anti_cheat,
+            challenges=challenges,
+            # מפתח נגזר: טוקן הדגמה לעולם אינו עובר את אימות המרצים, ולהפך
+            tokens=HmacJwtSigner(f"sandbox-token:{settings.jwt_secret}", ttl_s=SANDBOX_TTL_S, clock=clock),
+            client_network=ClientNetwork(settings.jwt_secret, settings.trusted_proxies),
+            limiter=SlidingWindowRateLimiter(RESETS_PER_MINUTE, window_s=60, clock=clock),
+            clock=clock,
+        )
         if settings.seed_demo:
             DemoSeeder(auth, courses, DEMO_ROSTER_CSV).seed_if_empty()
 
@@ -138,6 +154,7 @@ class SystemFactory:
             session_pulse=SessionPulse(attendance, anti_cheat, confusion, hub),
             confusion_service=confusion,
             feedback_service=feedback,
-            analytics_service=AnalyticsService(repo, writes),
+            analytics_service=AnalyticsService(repo, writes, hidden_lecturer_id=SANDBOX_LECTURER_ID),
             student_passes=passes,
+            sandbox_service=sandbox,
         )

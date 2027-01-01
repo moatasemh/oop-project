@@ -5,6 +5,7 @@ import threading
 from contextlib import contextmanager
 
 from interfaces.security import IStudentPassSigner
+from models.anti_cheat import RequestOrigin
 from models.domain import ClassSession, Course, Lecturer
 from models.exceptions import ResourceNotFoundError, ValidationError
 from services.analytics_service import AnalyticsService
@@ -20,6 +21,7 @@ from services.insights_service import InsightsService
 from services.job_store import JobStore
 from services.realtime_hub import RealtimeHub
 from services.repo_comparison_service import RepoComparisonService
+from services.sandbox_service import SandboxService
 from services.session_pulse import SessionPulse
 from services.student_presence import StudentPresenceService
 
@@ -52,6 +54,7 @@ class SmartClassFacade:
         feedback_service: FeedbackService,
         analytics_service: AnalyticsService,
         student_passes: IStudentPassSigner,
+        sandbox_service: SandboxService,
     ):
         self._auth = auth_service
         self._courses = course_service
@@ -68,6 +71,7 @@ class SmartClassFacade:
         self._feedback = feedback_service
         self._analytics = analytics_service
         self._passes = student_passes
+        self._sandbox = sandbox_service
 
     @classmethod
     def configure(cls, **services) -> "SmartClassFacade":
@@ -103,16 +107,21 @@ class SmartClassFacade:
         token, lecturer = await asyncio.to_thread(self._auth.login, email, password)
         return {"token": token, "lecturer": lecturer.to_dict()}
 
-    async def authenticate(self, token: str) -> Lecturer:
-        return await asyncio.to_thread(self._auth.authenticate, token)
+    async def authenticate(self, token: str, method: str = "", path: str = "") -> Lecturer:
+        """method ו-path: הנתיב המבוקש. טוקן הדגמה תקף רק בנתיבים שמותרים לו."""
+        sandbox = await self._sandbox.authorize(token, method, path)
+        return sandbox or await asyncio.to_thread(self._auth.authenticate, token)
 
-    async def owned_course(self, lecturer_id: str, course_id: str) -> Course:
+    async def owned_course(self, lecturer_id: str, course_id: str, course_scope: str = "") -> Course:
+        if course_scope and course_id != course_scope:
+            raise ResourceNotFoundError("הקורס לא נמצא.")
         return await asyncio.to_thread(self._courses.get_owned, lecturer_id, course_id)
 
-    async def owned_session(self, lecturer_id: str, session_id: str) -> ClassSession:
+    async def owned_session(self, lecturer_id: str, session_id: str, course_scope: str = "") -> ClassSession:
         live = await self._attendance.live(session_id)
-        # הבעלות נבדקת מול הקורס. שיעור של מרצה אחר נראה בדיוק כמו שיעור שלא קיים
-        if live.course.lecturer_id != lecturer_id:
+        # הבעלות נבדקת מול הקורס. שיעור של מרצה אחר נראה בדיוק כמו שיעור שלא קיים.
+        # מבקרי ההדגמה חולקים מרצה אחד, ולכן ההרשאה שלהם מצומצמת לקורס
+        if live.course.lecturer_id != lecturer_id or (course_scope and live.course.id != course_scope):
             raise ResourceNotFoundError("השיעור לא נמצא.")
         return live.session
 
@@ -276,8 +285,8 @@ class SmartClassFacade:
     async def feedback_summary(self, session_id: str) -> dict:
         return await self._feedback.summary(session_id)
 
-    async def generate_brief(self, session: ClassSession) -> dict:
-        return {"brief": await self._feedback.generate_brief(session)}
+    async def generate_brief(self, session: ClassSession, use_ai: bool = True) -> dict:
+        return {"brief": await self._feedback.generate_brief(session, use_ai)}
 
     async def get_brief(self, session_id: str) -> dict:
         return {"brief": await self._feedback.stored_brief(session_id)}
@@ -322,6 +331,24 @@ class SmartClassFacade:
         if job is None:
             raise ResourceNotFoundError("המשימה לא נמצאה. ייתכן שהשרת הופעל מחדש.")
         return job
+
+    # ==========================================
+    # מצב הדגמה
+    # ==========================================
+    async def bootstrap_sandbox(self, origin: RequestOrigin, previous_token: str, reset: bool) -> dict:
+        return await self._sandbox.bootstrap(origin, previous_token, reset)
+
+    async def sandbox_check_in(self, session_id: str, persona: str) -> dict:
+        return await self.check_in(**await self._sandbox.persona_check_in(session_id, persona))
+
+    async def sandbox_simulate(self, session_id: str) -> dict:
+        return await self._sandbox.simulate(session_id)
+
+    async def sandbox_challenge(self, session_id: str) -> dict:
+        return await self._sandbox.start_challenge(session_id)
+
+    async def sandbox_poll(self, session_id: str, template_id: str) -> dict:
+        return await self._sandbox.start_poll(session_id, template_id)
 
     # ==========================================
     # זמן אמת

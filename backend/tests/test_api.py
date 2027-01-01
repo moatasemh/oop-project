@@ -18,6 +18,7 @@ PUBLIC_API = {
     "/api/polls/active", "/api/polls/vote", "/api/student/repos/compare",
     "/api/sessions/{session_id}/scan", "/api/sessions/{session_id}/challenge/{challenge_id}/respond",
     "/api/sessions/{session_id}/pulse", "/api/sessions/{session_id}/feedback", "/api/stats/public",
+    "/api/sandbox/bootstrap",  # מקים קורס הדגמה זמני ומבודד בלבד, ומוגבל בקצב
 }
 API_ROUTES = [r for r in main.app.routes if isinstance(r, APIRoute) and r.path.startswith("/api/")]
 LECTURER_ROUTES = [r for r in API_ROUTES if r.path not in PUBLIC_API]
@@ -89,6 +90,9 @@ def test_lecturer_cannot_reach_another_lecturers_resources(client, alice, bob):
         ("GET", f"{s}/feedback/summary", {}), ("POST", f"{s}/brief", {}), ("GET", f"{s}/brief", {}),
         ("GET", f"{c}/trends", {}),
         ("POST", f"{s}/summarize", {"data": {"text": "x"}}), ("GET", f"/api/polls/{poll['id']}/results", {}),
+        # פעולות ההדגמה לעולם אינן זמינות על שיעור של מרצה אחר
+        *(("POST", f"/api/sandbox/{session['id']}/{action}", {"json": {"template": "pace"}})
+          for action in ("simulate-cheaters", "challenge", "polls", "students/dana/checkin")),
     ]
     # כל נתיב עם מזהה של משאב חייב להופיע ברשימת הניסיונות
     scoped = {(m, r.path) for r in LECTURER_ROUTES for m in r.methods if "{" in r.path and "{job_id}" not in r.path}
