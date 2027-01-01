@@ -1,0 +1,29 @@
+/* תוספות קטנות מעל Pico CSS */
+[hidden] { display: none !important; }
+.narrow { max-width: 520px; margin-top: 2rem; }
+header h2, header h3, header h4, .bar h2, .bar h3, .bar h4 { margin-bottom: 0; }
+.bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.75rem; }
+.bar button, .bar select, .bar input { width: auto; margin-bottom: 0; }
+.actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.actions button { width: auto; margin-bottom: 0; }
+.end { display: flex; align-items: end; }
+.muted { color: var(--pico-muted-color); }
+.big { font-size: 1.25rem; padding-block: 1.25rem; }
+.small { width: auto; margin: 0; padding: 0.2rem 0.6rem; font-size: 0.85rem; }
+.ltr { direction: ltr; overflow-wrap: anywhere; }
+.scroll-x { overflow-x: auto; }
+
+.notice { padding: 0.75rem 1rem; border-radius: 6px; background: #e2e8f0; color: #1e293b; }
+.notice.good, .level-NONE { background: #d1e7dd; color: #0f5132; }
+.notice.warn, .level-MEDIUM { background: #fff3cd; color: #664d03; }
+.notice.bad, .level-HIGH { background: #f8d7da; color: #842029; }
+.level-LOW { background: #cff4fc; color: #055160; }
+.level { padding: 0.15rem 0.6rem; border-radius: 4px; font-weight: bold; }
+
+#projector { padding: 1.5rem; border: 2px solid var(--pico-primary); border-radius: 8px; text-align: center; }
+#qrcode { display: inline-block; padding: 12px; background: #fff; border-radius: 6px; }
+#class-code { font-size: clamp(2.5rem, 8vw, 4.5rem); letter-spacing: 0.1em; margin: 0.2rem 0; color: var(--pico-primary); direction: ltr; }
+#speed { font-size: 1.25rem; font-weight: bold; font-variant-numeric: tabular-nums; margin: 0; }
+#messages { height: 180px; overflow-y: auto; padding: 1rem; margin-bottom: 1rem; border-radius: 6px; background: #1e1e1e; color: #d4f7d4; }
+#messages p { margin: 0 0 0.35rem; color: inherit; overflow-wrap: anywhere; }
+#quick-checkin button { width: 100%; }

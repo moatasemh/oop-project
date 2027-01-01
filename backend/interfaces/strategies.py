@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from models.domain import AttendanceRecord, Student, SuspicionReport
+from models.domain import AttendanceRecord, Enrollment, SuspicionReport
 
 class IHeadcountStrategy(ABC):
     @abstractmethod
@@ -26,5 +26,17 @@ class IExportStrategy(ABC):
         pass
 
     @abstractmethod
-    def export(self, students: list[Student], records: list[AttendanceRecord], session_id: str = None) -> bytes:
+    def export(self, students: list[Enrollment], records: list[AttendanceRecord], session_id: str = None) -> bytes:
+        pass
+
+
+class ISimilarityStrategy(ABC):
+    """חוזה לאלגוריתם השוואת דמיון בין קבצי קוד (Strategy Pattern)."""
+
+    @abstractmethod
+    def fingerprint(self, sources: dict[str, str]) -> set[int]:
+        pass
+
+    @abstractmethod
+    def score(self, a: set[int], b: set[int]) -> float:
         pass

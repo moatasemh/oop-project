@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>פורטל סטודנט — שיעור חכם</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/common.js" defer></script>
+  <script src="/static/student.js" defer></script>
+</head>
+<body>
+  <main class="container narrow">
+    <div id="offline-banner" class="notice warn" role="status" hidden>אין חיבור לאינטרנט. שאלות נשמרות ויישלחו כשהחיבור יחזור.</div>
+
+    <article id="attendance-section">
+      <header>
+        <h2>רישום נוכחות</h2>
+        <small id="session-banner">טוען פרטי שיעור...</small>
+      </header>
+
+      <section id="quick-checkin" hidden>
+        <button type="button" id="quick-btn" class="big"></button>
+        <button type="button" id="not-me-btn" class="secondary outline">זה לא אני</button>
+      </section>
+
+      <form id="checkin-form" hidden>
+        <label for="class_code">הקוד הכיתתי שעל המקרן</label>
+        <input type="text" id="class_code" maxlength="6" autocapitalize="characters" autocomplete="off" dir="ltr" placeholder="לדוגמה: K7M2QX" required>
+        <label for="student_name">שם מלא</label>
+        <input list="students-list" id="student_name" placeholder="הקלד או בחר מהרשימה" required autocomplete="off">
+        <datalist id="students-list"></datalist>
+        <button type="submit">אשר נוכחות</button>
+      </form>
+      <p id="feedback" class="notice" role="status" hidden></p>
+    </article>
+
+    <div id="interaction-section" hidden>
+      <article>
+        <header class="bar">
+          <h3 id="student-greeting"></h3>
+          <mark>נוכחות אושרה</mark>
+        </header>
+        <form id="question-form">
+          <label for="question-text">שלח שאלה או הצעה למרצה</label>
+          <textarea id="question-text" placeholder="מה תרצה לשאול?" rows="2" maxlength="2000" required></textarea>
+          <button type="submit">שלח שאלה</button>
+          <small id="question-status" role="status"></small>
+        </form>
+        <hr>
+        <h5>סקרים פעילים</h5>
+        <div id="active-poll"></div>
+      </article>
+
+      <article>
+        <header>
+          <h4>בדיקת דמיון למטלה שלי</h4>
+          <small>זמין רק אם המרצה העלה את מאגר המטלות</small>
+        </header>
+        <form id="compare-form">
+          <label for="my-repo-url">קישור GitHub למטלה שלי</label>
+          <input type="url" id="my-repo-url" placeholder="https://github.com/user/repo" dir="ltr" required>
+          <button type="submit">בדוק דמיון</button>
+        </form>
+        <p id="compare-result" class="notice" role="status" hidden></p>
+      </article>
+    </div>
+  </main>
+</body>
+</html>

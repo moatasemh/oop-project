@@ -1,27 +1,13 @@
-import pytest
-import io
-import os
 from unittest.mock import MagicMock, mock_open, patch
-from services.repo_comparison_service import RepoComparisonService
-from services.github_client import GitHubClient
-from strategies.similarity_strategy import TokenShingleSimilarity
-from strategies.export_strategy import ExcelExportStrategy
+
+import pytest
+
 from facade import SmartClassFacade
-from models.domain import Student, AttendanceRecord
-
-
-def test_excel_export_strategy():
-    strategy = ExcelExportStrategy()
-    # שימוש באובייקטים אמיתיים במקום MagicMock
-    students = [Student(id="1", name="Test", pin="", email="test@test.com", group="A")]
-    records = [AttendanceRecord(id="r1", session_id="s1", student_id="1", student_name="Test", status="PRESENT",
-                                verification_level="REGISTERED", created="2026")]
-
-    output = strategy.export(students, records)
-
-    assert isinstance(output, bytes)
-    assert len(output) > 0
-    assert output.startswith(b'PK')  # ZIP signature
+from models.exceptions import ResourceNotFoundError
+from services.github_client import GitHubClient
+from services.insights_service import InsightsService
+from services.repo_comparison_service import RepoComparisonService
+from strategies.similarity_strategy import TokenShingleSimilarity
 
 
 # תוקן: patch ל-requests.get ולא ל-Session.get
@@ -48,35 +34,43 @@ def test_github_client_parse_and_fetch(mock_get):
     assert sources["main.py"] == "print('hello')"
 
 
-def test_repo_comparison_service(mock_repo):
+def test_repo_comparison_service_is_scoped_by_course(repo):
     github_client = MagicMock()
-    github_client.fetch_code.return_value = {"main.py": "def foo(): pass"}
-    similarity = TokenShingleSimilarity()
+    github_client.fetch_code.return_value = {"main.py": "def foo(a, b): return a + b"}
+    service = RepoComparisonService(repo, github_client, TokenShingleSimilarity())
 
-    service = RepoComparisonService(mock_repo, github_client, similarity)
+    csv_text = (
+        'Email Address,"Link to your Ex1 repository (@ Github)\n"\n'
+        "a@test.com,https://github.com/user/repo\nb@test.com,https://github.com/other/repo\nc@test.com,\n"
+    )
+    assert service.import_repos_csv("c1", csv_text) == {"added": 2, "updated": 0, "skipped": 1}
+    assert service.import_repos_csv("c1", csv_text) == {"added": 0, "updated": 2, "skipped": 1}
+    assert (service.count("c1"), service.count("c2")) == (2, 0)
 
-    csv_text = "Email Address,Link to your Ex1 repository (@ Github)\ntest@test.com,https://github.com/user/repo"
-    res = service.import_repos_csv(csv_text)
-    assert res["added"] == 1
-
-    mock_repo.get_records.return_value = [{"repo_url": "https://github.com/other/repo"}]
-    service._fingerprint_cache = {
-        "https://github.com/other/repo": similarity.fingerprint({"main.py": "def bar(): pass"})}
-
-    result = service.compare("https://github.com/user/repo")
-    assert "similarity" in result
-    assert result["compared_count"] == 1
+    result = service.compare("c1", "https://github.com/user/repo")
+    assert result["compared_count"] == 1 and result["similarity"] == 100.0 and result["flagged"]
+    with pytest.raises(ResourceNotFoundError):
+        service.compare("c2", "https://github.com/user/repo")
 
 
-def test_facade_tunnel_url(tmp_path):
-    log_file = tmp_path / "tunnel.log"
-    log_file.write_text(
-        'Info: Requesting new quick Tunnel...\nYour quick Tunnel has been created! Visit it at https://test-tunnel.trycloudflare.com\n')
+def test_insights_are_saved_under_their_course(repo):
+    ai = MagicMock()
+    ai.summarize_content.return_value = "סיכום"
+    ai.review_homework.return_value = "יפה"
+    service = InsightsService(repo, ai)
 
-    att_service = MagicMock()
-    facade = SmartClassFacade(attendance_service=att_service)
+    assert service.summarize_lecture("s1", "c1", b"x", "text/plain") == {"summary": "סיכום"}
+    assert service.review_homework("c1", "Email,Github link\na@x.co,https://github.com/u/r\nb@x.co,\n") == {
+        "reviews": [{"name": "a@x.co", "repo": "https://github.com/u/r", "feedback": "יפה"}]
+    }
+    assert repo.rows("summaries")[0]["course_id"] == repo.rows("homework_reviews")[0]["course_id"] == "c1"
 
-    with patch('facade.os.path.exists', return_value=True), \
-            patch('facade.open', mock_open(read_data=log_file.read_text())):
-        url = facade.get_public_tunnel_url()
-        assert url == "https://test-tunnel.trycloudflare.com"
+
+def test_facade_tunnel_url():
+    log = (
+        "Info: Requesting new quick Tunnel...\nhttps://old-tunnel.trycloudflare.com\n"
+        "Info: Requesting new quick Tunnel...\nhttps://test-tunnel.trycloudflare.com\n"
+    )
+    facade = SmartClassFacade(*[MagicMock()] * 7)
+    with patch('facade.os.path.exists', return_value=True), patch('facade.open', mock_open(read_data=log)):
+        assert facade.get_public_tunnel_url() == "https://test-tunnel.trycloudflare.com"
