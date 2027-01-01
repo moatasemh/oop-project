@@ -27,6 +27,9 @@ The following table maps the core system classes and interfaces to their respect
 | **Trust signals** (`strategies/anti_cheat/`) | Verify thresholds, time windows, grouping and spoofing resistance of every signal. | Unit | Expected code and delta for each student, none for the rest. |
 | **`AntiCheatService`, `ChallengeService`** | Verify audit mode, Top-K selection, targeted challenge, timeout and restart. | Service | Only suspects are challenged. Passing gives 100, missing deducts 40. |
 | **Trust engine as a whole** | Simulate 40 legitimate students and 10 cheaters. | Simulation | Recall of at least 90% and no false positives. |
+| **`ConfusionPulseService`** | Verify cooldown, 3-minute decay, the 25% alert, anonymity and saving on close. | Service | The meter counts each student once, and no name or ID leaves the server. |
+| **`FeedbackService`, `AnalyticsService`** | Verify one ticket per student, the 15-minute window, summaries, trends and public totals. | Service | Duplicates are ignored, late tickets are rejected, and the voter hash is never returned. |
+| **`GeminiBriefStrategy`, `RuleBasedBriefStrategy`** | Verify the AI brief and the fallback when Gemini fails or times out. | Unit (Mocked API) | A Hebrew brief is always returned, with its source. |
 | **`TokenShingleSimilarity`** | Verify structural code fingerprinting normalizes tokens and computes Jaccard similarity scores. | Unit | Identical code yields 1.0; different code yields < 0.5. |
 | **`ExcelExportStrategy`** | Verify spreadsheet generation includes correct headers and handles data conversion. | Unit | Returns `bytes` representing a valid `.xlsx` file (starts with `PK`). |
 | **`GeminiVisionStrategy`** | Verify `count_heads` parsing logic and fallback behavior on API failure. | Unit (Mocked API) | Extracts integer from string; raises `ExternalServiceError` on failure. |
