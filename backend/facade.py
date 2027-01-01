@@ -229,8 +229,9 @@ class SmartClassFacade:
     # ==========================================
     # שאלות וסקרים
     # ==========================================
-    async def send_student_message(self, session_id: str, student_id: str, text: str) -> dict:
-        await self._attendance.send_message(session_id, student_id, text)
+    async def send_student_message(self, session_id: str, student_token: str, text: str) -> dict:
+        """שאלה נרשמת על שם הסטודנט ומזכה אותו באמון, ולכן השולח נקבע לפי אישור הכניסה בלבד."""
+        await self._attendance.send_message(session_id, self._passes.verify(session_id, student_token), text)
         return {"status": "success", "message": "השאלה נשלחה"}
 
     async def create_poll(self, session_id: str, question: str, options: list[str]) -> dict:

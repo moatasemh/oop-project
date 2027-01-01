@@ -73,7 +73,7 @@ Each signal is a class implementing `IAntiCheatSignalStrategy`. `AntiCheatServic
 
 * **Statuses:** `trusted` (70 and up), `suspicious` (40-69), `flagged` (below 40), `verified_live`, `flagged_unverified`.
 * **Rolling QR:** the token changes every 4 seconds. Opening the link exchanges it for a 3-minute ticket bound to that device, so time spent choosing a name is not penalized.
-* **Student pass:** check-in returns a signed token to the device that checked in. Presence reports and challenge answers require it, so knowing a classmate's name is not enough to answer for them.
+* **Student pass:** check-in returns a signed token to the device that checked in. Presence reports, challenge answers, questions, votes, confusion presses and exit tickets all require it, so knowing a classmate's name or ID is not enough to act for them.
 * **Privacy:** fingerprints, subnets and browsers are stored only as keyed hashes. IP addresses are never stored.
 * **Limits:** a low score is a reason to check, not proof. Two identical phones can produce the same fingerprint, a guess passes the challenge 1 time in 6, and a student whose phone stays locked misses it. Ask everyone to unlock their phone first, and run a poll before the audit: without one, students who leave right after checking in look like students who simply locked their phone.
 

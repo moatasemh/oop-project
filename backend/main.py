@@ -417,9 +417,10 @@ async def respond_to_challenge(
 
 @app.post("/api/messages")
 async def post_message(
-    facade: Facade, session_id: str = Form(...), student_id: str = Form(...), text: str = Form(...)
+    facade: Facade, session_id: str = Form(...), text: str = Form(...), student_token: str = Form("")
 ):
-    return await facade.send_student_message(session_id, student_id, text)
+    # בקשה בלי אישור כניסה, למשל עם student_id בלבד, נדחית ב-401 בתוך ה-Facade
+    return await facade.send_student_message(session_id, student_token, text)
 
 
 @app.get("/api/polls/active")

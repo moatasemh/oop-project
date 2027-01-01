@@ -27,7 +27,7 @@ def main() -> int:
     def ask(student: dict) -> bool:
         return requests.post(f"{BASE_URL}/api/messages", timeout=15, data={
             "session_id": demo.session["id"],
-            "student_id": student["id"],
+            "student_token": demo.passes.get(student["id"], ""),
             "text": random.choice(SAMPLE_QUESTIONS),
         }).ok
 

@@ -19,7 +19,7 @@ const store = {
   remove(key) { try { localStorage.removeItem(key); } catch { /* כנ"ל */ } },
 };
 const identityKey = () => `classpulse:identity:${session.course_id}`;
-const presenceKey = () => `classpulse:present:${session.id}`;
+const presenceKey = id => `classpulse:present:${id}`;
 const ticketKey = () => `classpulse:scan:${sessionId}`;
 const PENDING_KEY = 'classpulse:pending_messages';
 
@@ -93,7 +93,7 @@ async function checkIn(button, fields) {
     const identity = { student_id: record.student_id, student_name: record.student_name };
     store.write(identityKey(), identity);
     me = { ...identity, student_token: token };
-    store.write(presenceKey(), me);
+    store.write(presenceKey(session.id), me);
     enterClass();
   } catch (err) {
     feedback(err.message, 'bad');
@@ -149,13 +149,20 @@ function queueMessage(text) {
   store.write(PENDING_KEY, pending);
 }
 
+// אישור הכניסה נשלף בזמן השליחה, ולכן גם שאלות שנשמרו לפני שהוא נדרש יישלחו
+function sendMessage({ session_id, student_id, text }) {
+  const sender = store.read(presenceKey(session_id)) || me;
+  const token = sender?.student_id === student_id ? sender.student_token : '';
+  return request('/api/messages', { method: 'POST', body: toForm({ session_id, student_token: token, text }) });
+}
+
 let syncing = false;
 async function syncPendingMessages() {
   if (syncing || !navigator.onLine) return;
   syncing = true;
   try {
     for (let pending = store.read(PENDING_KEY, []); pending.length; pending = store.read(PENDING_KEY, [])) {
-      try { await request('/api/messages', { method: 'POST', body: toForm(pending[0]) }); }
+      try { await sendMessage(pending[0]); }
       catch (err) { if (err.isTransient) return; }  // שאלה שהשרת דחה סופית לא תחסום את הבאות
       store.write(PENDING_KEY, store.read(PENDING_KEY, []).slice(1));
     }
@@ -168,10 +175,9 @@ $('question-form').addEventListener('submit', async e => {
   const text = box.value.trim();
   if (!text) return;
   const status = $('question-status');
+  if (!me.student_token) { status.textContent = 'אפשר לשלוח שאלות רק מהמכשיר שממנו נרשמת לנוכחות.'; return; }
   try {
-    await request('/api/messages', {
-      method: 'POST', body: toForm({ session_id: sessionId, student_id: me.student_id, text }),
-    });
+    await sendMessage({ session_id: sessionId, student_id: me.student_id, text });
     status.textContent = 'השאלה נשלחה למרצה.';
   } catch (err) {
     if (!err.isTransient) { status.textContent = err.message; return; }
@@ -256,7 +262,7 @@ async function init() {
   }
 
   banner.textContent = `${session.course_name}: ${session.title}`;
-  me = store.read(presenceKey());
+  me = store.read(presenceKey(session.id));
   if (me) return enterClass();
   if (session.status !== 'open') { banner.textContent += '. רישום הנוכחות סגור.'; return; }
 

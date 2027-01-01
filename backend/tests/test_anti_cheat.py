@@ -433,7 +433,7 @@ async def test_participation_credit_is_given_once_and_restores_exactly_25_and_10
         await room.facade.vote_in_poll(room.id, poll["id"], room.tokens["st0"], "כן")
         assert (await room.record("st0")).trust_score == 55 + 25
     for _ in range(5):
-        await room.facade.send_student_message(room.id, "st0", "שאלה")
+        await room.facade.send_student_message(room.id, room.tokens["st0"], "שאלה")
     assert (await room.record("st0")).trust_score == 55 + 25 + 10
 
 
