@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/common.js" defer></script>
+  <script src="/static/student-trust.js" defer></script>
   <script src="/static/student.js" defer></script>
 </head>
 <body>
@@ -36,6 +37,7 @@
     </article>
 
     <div id="interaction-section" hidden>
+      <p id="identity-warning" class="notice warn" hidden>הנוכחות שלך נרשמה ממכשיר אחר. אם יופעל אתגר אימות, הוא יופיע רק שם.</p>
       <article>
         <header class="bar">
           <h3 id="student-greeting"></h3>
@@ -66,5 +68,16 @@
       </article>
     </div>
   </main>
+
+  <dialog id="challenge-dialog" aria-labelledby="challenge-title">
+    <div id="challenge-question">
+      <h2 id="challenge-title">איזה סמל מופיע על המקרן?</h2>
+      <div id="challenge-bar" class="countdown"><span></span></div>
+      <p id="challenge-seconds" role="timer"></p>
+      <div id="challenge-options"></div>
+    </div>
+    <p id="challenge-result" class="notice big" role="alert" hidden></p>
+    <button type="button" id="challenge-close" hidden>סגור</button>
+  </dialog>
 </body>
 </html>
