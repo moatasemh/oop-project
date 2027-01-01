@@ -22,7 +22,6 @@ const identityKey = () => `classpulse:identity:${session.course_id}`;
 const presenceKey = () => `classpulse:present:${session.id}`;
 const ticketKey = () => `classpulse:scan:${sessionId}`;
 const PENDING_KEY = 'classpulse:pending_messages';
-const VOTED_KEY = 'classpulse:voted_polls';
 
 function deviceId() {
   let id = store.read('classpulse:device');
@@ -187,34 +186,6 @@ window.addEventListener('online', () => { updateOfflineBanner(); syncPendingMess
 window.addEventListener('offline', updateOfflineBanner);
 setInterval(syncPendingMessages, 10000);
 
-// ---------- סקרים ----------
-function renderPoll(poll) {
-  const box = $('active-poll');
-  if (!poll) return box.replaceChildren(el('p', { className: 'muted' }, 'אין סקרים פעילים כרגע.'));
-  if (store.read(VOTED_KEY, []).includes(poll.id)) {
-    return box.replaceChildren(el('p', { className: 'notice good' }, 'הצבעתך נקלטה.'));
-  }
-  const status = el('small', { role: 'status' });
-  const buttons = poll.options.map(option =>
-    el('button', { type: 'button', className: 'outline', onclick: () => vote(poll, option, buttons, status) }, option));
-  box.replaceChildren(el('h6', {}, poll.question), ...buttons, status);
-}
-
-async function vote(poll, answer, buttons, status) {
-  buttons.forEach(b => { b.disabled = true; });
-  try {
-    await request('/api/polls/vote', {
-      method: 'POST',
-      body: toForm({ session_id: sessionId, poll_id: poll.id, student_id: me.student_id, answer }),
-    });
-    store.write(VOTED_KEY, [...store.read(VOTED_KEY, []), poll.id].slice(-50));
-    renderPoll(poll);
-  } catch (err) {
-    status.textContent = err.message;
-    buttons.forEach(b => { b.disabled = false; });
-  }
-}
-
 // ---------- השוואת מטלה ----------
 $('compare-form').addEventListener('submit', async e => {
   e.preventDefault();
@@ -243,14 +214,16 @@ function enterClass() {
   show('attendance-section', false);
   show('interaction-section');
   $('student-greeting').textContent = `שלום, ${me.student_name}`;
-  renderPoll(null);
+  preparePulse();
   syncPendingMessages();
   show('identity-warning', !me.student_token);
+  show('exit-btn', Boolean(me.student_token) && session.status === 'open' && !store.read(feedbackKey()));
+  if (session.status !== 'open') endSession();
   socket = liveSocket(`/ws/student/${encodeURIComponent(sessionId)}`, {
     hello: () => me.student_token && { type: 'hello', student_token: me.student_token, state: document.visibilityState },
     onEvent: event => {
-      if (event.type === 'poll') renderPoll(event.poll);
-      else if (event.type === 'challenge_prompt') showChallenge(event, answerChallenge);
+      if (handleLiveEvent(event)) return;
+      if (event.type === 'challenge_prompt') showChallenge(event, answerChallenge);
       else if (event.type === 'challenge_result') showChallengeResult(event.challenge_id, event.result);
     },
   });

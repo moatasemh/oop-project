@@ -124,3 +124,22 @@ header h2, header h3, header h4, .bar h2, .bar h3, .bar h4 { margin-bottom: 0; }
 .danger.outline { background: transparent; color: var(--critical); }
 @media (max-width: 600px) { .bar-row { grid-template-columns: 5.5rem 1fr 4.5rem; } .bar-row button { grid-column: 1 / -1; justify-self: start; } }
 @media (prefers-reduced-motion: reduce) { .meter.bad, #poll-card { animation: none; } .track div { transition: none; } }
+
+/* ---------- סקר, דופק וכרטיס יציאה בטלפון ---------- */
+#poll-card { border: 2px solid var(--pico-primary); animation: pop-in 0.35s ease-out; }
+@keyframes pop-in { from { opacity: 0; transform: translateY(-16px) scale(0.97); } }
+#poll-options button { width: 100%; padding-block: 0.9rem; font-size: 1.1rem; }
+#pulse-card { text-align: center; }
+#pulse-btn { width: 100%; margin-bottom: 0.5rem; }
+#exit-btn { width: 100%; margin-top: 1rem; }
+#exit-form fieldset { margin-bottom: 0.75rem; }
+#exit-form button { width: 100%; }
+.stars, .pills { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.stars label, .pills label { position: relative; margin: 0; cursor: pointer; }
+/* הקלט עצמו נשאר בעמוד, שקוף מעל התווית, כדי שמקלדת וקורא מסך יעבדו כרגיל */
+.stars input, .pills input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.stars label { padding: 0 0.3rem; font-size: 2.5rem; line-height: 1.1; color: #a9b1bd; }
+.stars label.on { color: #e09600; }
+.pills label { padding: 0.5rem 1rem; border: 1px solid var(--pico-muted-color); border-radius: 999px; }
+.pills label:has(:checked) { border-color: var(--pico-primary-background); background: var(--pico-primary-background); color: var(--pico-primary-inverse); }
+.stars label:has(:focus-visible), .pills label:has(:focus-visible) { outline: 3px solid var(--pico-primary); border-radius: 8px; }

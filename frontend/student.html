@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/common.js" defer></script>
   <script src="/static/student-trust.js" defer></script>
+  <script src="/static/student-live.js" defer></script>
   <script src="/static/student.js" defer></script>
 </head>
 <body>
@@ -37,7 +38,22 @@
     </article>
 
     <div id="interaction-section" hidden>
-      <p id="identity-warning" class="notice warn" hidden>הנוכחות שלך נרשמה ממכשיר אחר. אם יופעל אתגר אימות, הוא יופיע רק שם.</p>
+      <p id="identity-warning" class="notice warn" hidden>הנוכחות שלך נרשמה ממכשיר אחר. סקרים, משוב ואתגר אימות זמינים רק שם.</p>
+
+      <article id="poll-card" aria-live="polite" hidden>
+        <header class="bar">
+          <h4 id="poll-question"></h4>
+          <small id="poll-answered" class="muted"></small>
+        </header>
+        <div id="poll-options"></div>
+        <small id="poll-note" role="status"></small>
+      </article>
+
+      <article id="pulse-card">
+        <button type="button" id="pulse-btn" class="secondary big">איבדתי אותך ✋</button>
+        <small id="pulse-note" class="muted"></small>
+      </article>
+
       <article>
         <header class="bar">
           <h3 id="student-greeting"></h3>
@@ -49,9 +65,7 @@
           <button type="submit">שלח שאלה</button>
           <small id="question-status" role="status"></small>
         </form>
-        <hr>
-        <h5>סקרים פעילים</h5>
-        <div id="active-poll"></div>
+        <button type="button" id="exit-btn" class="outline" hidden>משוב אנונימי על השיעור</button>
       </article>
 
       <article>
@@ -68,6 +82,48 @@
       </article>
     </div>
   </main>
+
+  <dialog id="exit-dialog" aria-labelledby="exit-title">
+    <article>
+      <h3 id="exit-title">איך היה השיעור?</h3>
+      <form id="exit-form">
+        <p class="muted">10 שניות, אנונימי לגמרי. המרצה לא יראה מי כתב.</p>
+        <fieldset>
+          <legend>כמה ברור היה השיעור?</legend>
+          <div class="stars">
+            <label><input type="radio" name="clarity" value="1" aria-label="1 מתוך 5">★</label>
+            <label><input type="radio" name="clarity" value="2" aria-label="2 מתוך 5">★</label>
+            <label><input type="radio" name="clarity" value="3" aria-label="3 מתוך 5">★</label>
+            <label><input type="radio" name="clarity" value="4" aria-label="4 מתוך 5">★</label>
+            <label><input type="radio" name="clarity" value="5" aria-label="5 מתוך 5">★</label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>הקצב היה</legend>
+          <div class="pills">
+            <label><input type="radio" name="pace" value="too_slow">איטי מדי</label>
+            <label><input type="radio" name="pace" value="just_right">בדיוק</label>
+            <label><input type="radio" name="pace" value="too_fast">מהיר מדי</label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>מה עוד? (לא חובה)</legend>
+          <div class="pills">
+            <label><input type="checkbox" name="tags" value="דוגמאות טובות">דוגמאות טובות</label>
+            <label><input type="checkbox" name="tags" value="מהיר מדי">מהיר מדי</label>
+            <label><input type="checkbox" name="tags" value="חסר תרגול">חסר תרגול</label>
+            <label><input type="checkbox" name="tags" value="ברור ומסודר">ברור ומסודר</label>
+            <label><input type="checkbox" name="tags" value="צריך חזרה">צריך חזרה</label>
+          </div>
+        </fieldset>
+        <textarea id="exit-comment" rows="2" maxlength="400" placeholder="הערה קצרה, בלי שמות (לא חובה)" aria-label="הערה קצרה"></textarea>
+        <p id="exit-error" class="notice bad" role="alert" hidden></p>
+        <button type="submit" id="exit-submit" disabled>שלח משוב</button>
+        <button type="button" id="exit-later" class="secondary outline">לא עכשיו</button>
+      </form>
+      <p id="exit-thanks" class="notice good" role="status" hidden></p>
+    </article>
+  </dialog>
 
   <dialog id="challenge-dialog" aria-labelledby="challenge-title">
     <div id="challenge-question">

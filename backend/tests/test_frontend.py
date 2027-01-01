@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from models.engagement import POLL_TEMPLATES
+from models.engagement import FEEDBACK_TAGS, MAX_COMMENT_LENGTH, PACE_RATINGS, POLL_TEMPLATES
 from settings import FRONTEND_DIR
 
 
@@ -25,10 +25,10 @@ def test_frontend_has_no_unsafe_dom_or_direct_database_access(path: Path):
 
 
 SPRINT_3_FILES = ("charts", "lecturer-core", "lecturer-polls", "lecturer-confusion", "lecturer-feedback",
-                  "lecturer-course")
+                  "lecturer-course", "student-live")
 
 
-@pytest.mark.parametrize("page,scripts", [("lecturer", SPRINT_3_FILES)])
+@pytest.mark.parametrize("page,scripts", [("lecturer", SPRINT_3_FILES[:-1]), ("student", SPRINT_3_FILES[-1:])])
 def test_new_scripts_are_loaded_as_files_and_served_under_the_csp(client, page, scripts):
     html = (FRONTEND_DIR / f"{page}.html").read_text(encoding="utf-8")
     for name in scripts:
@@ -51,6 +51,18 @@ def test_every_element_the_scripts_use_exists_in_the_page(page):
     assert used and used <= set(ids)
 
 
-def test_page_offers_exactly_the_choices_the_server_accepts():
+def test_pages_offer_exactly_the_choices_the_server_accepts():
+    student = (FRONTEND_DIR / "student.html").read_text(encoding="utf-8")
+    assert tuple(re.findall(r'name="tags" value="([^"]+)"', student)) == FEEDBACK_TAGS
+    assert tuple(re.findall(r'name="pace" value="([^"]+)"', student)) == PACE_RATINGS
+    assert f'id="exit-comment" rows="2" maxlength="{MAX_COMMENT_LENGTH}"' in student
     lecturer = (FRONTEND_DIR / "lecturer.html").read_text(encoding="utf-8")
     assert set(re.findall(r'data-template="(\w+)"', lecturer)) == set(POLL_TEMPLATES)
+
+
+def test_student_page_does_not_poll_the_server_for_polls():
+    for name in ("student.js", "student-live.js"):
+        source = (FRONTEND_DIR / "static" / name).read_text(encoding="utf-8")
+        assert "/api/polls/active" not in source
+        # הטיימר היחיד שחוזר על עצמו שולח שאלות שנשמרו במצב לא מקוון
+        assert re.findall(r"setInterval\((\w+)", source) in ([], ["syncPendingMessages"])
