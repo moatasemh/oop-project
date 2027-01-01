@@ -36,6 +36,14 @@ def check_in(client, session, name, **extra):
     })
 
 
+def next_event(socket, event_type):
+    """מדלג על אירועים אחרים: קוד ה-QR מתחלף כל 4 שניות, ועלול להתחלף גם באמצע בדיקה."""
+    while True:
+        event = socket.receive_json()
+        if event["type"] == event_type:
+            return event
+
+
 # ---------- הרשאות ----------
 def test_every_lecturer_route_declares_auth_and_ownership():
     """שומר מפני העתיד: נתיב חדש בלי בדיקת הרשאה יפיל את הבדיקה."""
@@ -203,7 +211,12 @@ def test_moodle_csv_export(client, alice):
     assert ".csv" in res.headers["content-disposition"]
     assert res.content.startswith(b"\xef\xbb\xbf")
     present, absent = csv.DictReader(io.StringIO(res.content.decode("utf-8-sig")))
-    assert list(present) == ["Email address", "Full name", "Groups", "Status", "Grade", "Scan time"]
+    assert list(present) == ["Email address", "Full name", "Groups", "Status", "Grade", "Scan time",
+                             "Verification level", "Trust status", "Trust score"]
+    # הרישום בבדיקה נעשה בהקלדת הקוד ולא בסריקה חיה, ולכן הציון ירד. הציון בקורס אינו מושפע
+    assert (present["Verification level"], present["Trust status"], present["Trust score"]) == (
+        "REGISTERED", "suspicious", "55")
+    assert absent["Trust score"] == ""
     assert (present["Email address"], present["Full name"]) == ("s0@demo.classpulse.edu", "דנה לוי")
     assert (present["Status"], present["Grade"]) == ("P", "100")
     assert re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC", present["Scan time"])
@@ -218,6 +231,8 @@ def test_excel_export(client, alice, tmp_path):
     res = alice.get(f"/api/sessions/{session['id']}/export")
     rows = list(load_workbook(io.BytesIO(res.content)).active.iter_rows(values_only=True))
     assert rows[1][:5] == ("דנה לוי", "s0@demo.classpulse.edu", "1", "PRESENT", "REGISTERED")
+    assert rows[0][-2:] == ("Trust_Status", "Evidence")
+    assert rows[1][5] == 55 and rows[1][-2] == "suspicious" and "QR" in rows[1][-1]
     assert rows[2][3] == "ABSENT"
     assert alice.get(f"/api/sessions/{session['id']}/export?format=pdf").status_code == 422
 
@@ -229,7 +244,7 @@ def test_lecturer_socket_streams_checkins(client, alice):
         socket.send_json({"token": alice.token})
         assert socket.receive_json() == {"type": "ready"}
         check_in(client, session, "דנה לוי")
-        event = socket.receive_json()
+        event = next_event(socket, "attendance")
     assert event["student"]["student_name"] == "דנה לוי" and event["metrics"]["checkin_count"] == 1
 
 

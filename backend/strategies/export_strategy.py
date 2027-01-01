@@ -25,7 +25,8 @@ def _utc(timestamp: str) -> str:
 class ExcelExportStrategy(IExportStrategy):
     """ייצוא דוח נוכחות לקובץ Excel (XLSX) כולל תמונת הכיתה."""
 
-    HEADERS = ["Student_Name", "Email", "Group", "Status", "Verification_Level", "Trust_Score", "Timestamp"]
+    HEADERS = ["Student_Name", "Email", "Group", "Status", "Verification_Level", "Trust_Score", "Timestamp",
+               "Trust_Status", "Evidence"]
 
     def __init__(self, uploads_dir: Path | None = None):
         self._uploads_dir = uploads_dir
@@ -51,8 +52,9 @@ class ExcelExportStrategy(IExportStrategy):
         for st in students:
             rec = records_by_student.get(st.id)
             details = (
-                [rec.status, rec.verification_level, rec.trust_score, _utc(rec.checked_in_at)]
-                if rec else ["ABSENT", "NONE", "", "-"]
+                [rec.status, rec.verification_level, rec.trust_score, _utc(rec.checked_in_at),
+                 rec.trust_status.value, safe_cell("; ".join(s["reason_he"] for s in rec.audit_evidence))]
+                if rec else ["ABSENT", "NONE", "", "-", "", ""]
             )
             ws.append([safe_cell(st.student_name), safe_cell(st.student_email), safe_cell(st.group), *details])
 
@@ -84,9 +86,11 @@ class MoodleCsvExportStrategy(IExportStrategy):
     """
     CSV לייבוא ל-Moodle: התאמת סטודנטים לפי "Email address", סטטוס P/A כמו בתוסף Attendance,
     ועמודת Grade (0-100) לייבוא לגיליון הציונים.
+    עמודות האמון הן למרצה. הן אינן משנות את הציון: חשד אינו הוכחה, וההחלטה נשארת אנושית.
     """
 
-    HEADERS = ["Email address", "Full name", "Groups", "Status", "Grade", "Scan time"]
+    HEADERS = ["Email address", "Full name", "Groups", "Status", "Grade", "Scan time",
+               "Verification level", "Trust status", "Trust score"]
 
     @property
     def media_type(self) -> str:
@@ -106,6 +110,7 @@ class MoodleCsvExportStrategy(IExportStrategy):
             writer.writerow([
                 safe_cell(st.student_email), safe_cell(st.student_name), safe_cell(st.group),
                 "P" if rec else "A", 100 if rec else 0, _utc(rec.checked_in_at) if rec else "",
+                *([rec.verification_level, rec.trust_status.value, rec.trust_score] if rec else ["", "", ""]),
             ])
         # BOM: בלעדיו Excel מציג עברית משובשת. Moodle מסיר אותו בעצמו
         return output.getvalue().encode("utf-8-sig")

@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 
 # הוספת תיקיית האב לנתיב החיפוש של פייתון
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
@@ -15,7 +16,7 @@ from models.domain import Course, Enrollment
 from services.attendance_service import AttendanceService
 from services.realtime_hub import RealtimeHub
 from services.write_queue import WriteQueue
-from settings import Settings
+from settings import DEFAULT_TRUSTED_PROXIES, Settings
 from strategies.export_strategy import ExcelExportStrategy, MoodleCsvExportStrategy
 from strategies.security_strategy import Pbkdf2PasswordHasher
 from strategies.suspicion_strategy import SmartRatioSuspicionStrategy
@@ -56,13 +57,15 @@ async def make_service(repo, tmp_path):
     services = []
 
     def make():
+        hub, writes = RealtimeHub(), WriteQueue(repo, base_backoff_s=0.01, max_backoff_s=0.02)
         services.append(AttendanceService(
             repo=repo,
-            writes=WriteQueue(repo, base_backoff_s=0.01, max_backoff_s=0.02),
-            hub=RealtimeHub(),
+            writes=writes,
+            hub=hub,
             headcount_strategy=MockHeadcountStrategy(fixed_count=20),
             suspicion_strategy=SmartRatioSuspicionStrategy(),
             export_strategies={"xlsx": ExcelExportStrategy(tmp_path), "csv": MoodleCsvExportStrategy()},
+            anti_cheat=SystemFactory.build_anti_cheat(writes, hub, "secret", DEFAULT_TRUSTED_PROXIES),
             device_secret="secret",
             uploads_dir=tmp_path,
         ))
@@ -79,12 +82,13 @@ async def service(make_service):
 
 
 # ---------- שכבת ה-HTTP ----------
-def build_facade(repo, uploads_dir, seed_demo=False) -> SmartClassFacade:
+def build_facade(repo, uploads_dir, seed_demo=False, clock=time.time) -> SmartClassFacade:
     settings = Settings(
         pocketbase_url="", pb_admin_email="", pb_admin_password="", jwt_secret="test-secret-" * 4,
         gemini_api_key=None, use_mock_ai=True, seed_demo=seed_demo,
     )
-    return SystemFactory.build(repo, settings, hasher=Pbkdf2PasswordHasher(iterations=10), uploads_dir=uploads_dir)
+    return SystemFactory.build(repo, settings, hasher=Pbkdf2PasswordHasher(iterations=10), uploads_dir=uploads_dir,
+                               clock=clock)
 
 
 @pytest.fixture

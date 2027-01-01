@@ -1,8 +1,11 @@
+import time
+
 from facade import SmartClassFacade
 from interfaces.repository import IDataRepository
 from repositories.pocketbase_repo import PocketBaseRepository
 from repositories.pocketbase_schema import PocketBaseSchemaManager
 from services.ai_service import AIService
+from services.anti_cheat_service import AntiCheatService
 from services.attendance_service import AttendanceService
 from services.auth_service import AuthService
 from services.course_service import CourseService
@@ -14,6 +17,12 @@ from services.realtime_hub import RealtimeHub
 from services.repo_comparison_service import RepoComparisonService
 from services.write_queue import WriteQueue
 from settings import DEMO_ROSTER_CSV, UPLOADS_DIR, Settings
+from strategies.anti_cheat.device_collusion import DeviceCollusionStrategy
+from strategies.anti_cheat.headcount_audit import HeadcountAuditStrategy
+from strategies.anti_cheat.live_challenge import LiveChallengeStrategy
+from strategies.anti_cheat.network_colocation import ClientNetwork, NetworkCoLocationStrategy
+from strategies.anti_cheat.presence_engagement import PresenceEngagementStrategy
+from strategies.anti_cheat.rolling_qr import RollingQRStrategy
 from strategies.export_strategy import ExcelExportStrategy, MoodleCsvExportStrategy
 from strategies.security_strategy import HmacJwtSigner, Pbkdf2PasswordHasher
 from strategies.similarity_strategy import TokenShingleSimilarity
@@ -37,16 +46,42 @@ class SystemFactory:
         return cls.build(repo, settings)
 
     @staticmethod
+    def build_anti_cheat(
+        writes: WriteQueue, hub: RealtimeHub, secret: str, trusted_proxies: str, clock=time.time
+    ) -> AntiCheatService:
+        """אות חדש למנוע האמון: מחלקה שמממשת IAntiCheatSignalStrategy, ושורה אחת ברשימה הזו."""
+        rolling_qr = RollingQRStrategy(secret)
+        return AntiCheatService(
+            writes=writes,
+            hub=hub,
+            stages=[
+                [rolling_qr, DeviceCollusionStrategy(), NetworkCoLocationStrategy(), PresenceEngagementStrategy()],
+                [LiveChallengeStrategy()],
+            ],
+            headcount_audit=HeadcountAuditStrategy(),
+            rolling_qr=rolling_qr,
+            client_network=ClientNetwork(secret, trusted_proxies),
+            clock=clock,
+        )
+
+    @classmethod
     def build(
-        repo: IDataRepository, settings: Settings, hasher: Pbkdf2PasswordHasher | None = None, uploads_dir=UPLOADS_DIR
+        cls,
+        repo: IDataRepository,
+        settings: Settings,
+        hasher: Pbkdf2PasswordHasher | None = None,
+        uploads_dir=UPLOADS_DIR,
+        clock=time.time,
     ) -> SmartClassFacade:
         """הרכבת המערכת מעל כל מימוש של IDataRepository."""
         hub = RealtimeHub()
+        writes = WriteQueue(repo)
+        anti_cheat = cls.build_anti_cheat(writes, hub, settings.jwt_secret, settings.trusted_proxies, clock)
         auth = AuthService(repo, hasher or Pbkdf2PasswordHasher(), HmacJwtSigner(settings.jwt_secret))
         courses = CourseService(repo)
         attendance = AttendanceService(
             repo=repo,
-            writes=WriteQueue(repo),
+            writes=writes,
             hub=hub,
             headcount_strategy=(
                 MockHeadcountStrategy(fixed_count=20) if settings.use_mock_ai
@@ -57,6 +92,7 @@ class SystemFactory:
                 "xlsx": ExcelExportStrategy(uploads_dir),
                 "csv": MoodleCsvExportStrategy(),
             },
+            anti_cheat=anti_cheat,
             device_secret=settings.jwt_secret,
             uploads_dir=uploads_dir,
         )
