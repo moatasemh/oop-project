@@ -1,11 +1,13 @@
-"""בדיקות להשתתפות חיה בשיעור: סקרים בלחיצה אחת."""
+"""בדיקות להשתתפות חיה בשיעור: סקרים בלחיצה אחת ודופק הבלבול."""
 import asyncio
 
 import pytest
 
 from conftest import build_facade
+from models.engagement import ConfusionLog, confusion_peaks
 from models.exceptions import (
-    ConflictError, InvalidCredentialsError, ResourceNotFoundError, SessionClosedError, ValidationError,
+    ConflictError, InvalidCredentialsError, RateLimitedError, ResourceNotFoundError, SessionClosedError,
+    ValidationError,
 )
 from test_anti_cheat import clock, drain, make_class  # noqa: F401  (fixtures)
 from test_api import check_in, next_event
@@ -178,3 +180,118 @@ def test_quick_poll_over_http_and_websockets(client, alice):
     assert alice.post(f"/api/sessions/{sid}/polls/quick", json={"template": "bogus"}).status_code == 400
     with client.websocket_connect(f"/ws/student/{sid}") as phone:  # התחברות מחדש מקבלת את המצב העדכני
         assert phone.receive_json() == {"type": "poll", "poll": None}
+
+
+# ==========================================
+# 2. דופק הבלבול
+# ==========================================
+async def class_of(make_class, size):
+    room = await make_class(size)
+    for i in range(size):
+        await room.check_in(f"st{i}")
+    return room
+
+
+async def press(room, *students):
+    for student in students:
+        await room.facade.press_confusion_pulse(room.id, room.tokens[student])
+
+
+async def confusion(room):
+    return (await room.facade.get_attendance(room.id))["confusion"]
+
+
+@pytest_async
+async def test_pulse_is_limited_to_one_press_per_minute_per_student(make_class):
+    room = await class_of(make_class, 2)
+    await press(room, "st0")
+    room.clock.now += 59
+    with pytest.raises(RateLimitedError) as err:
+        await press(room, "st0")
+    assert err.value.retry_after_s == 1
+    await press(room, "st1")  # ההגבלה אישית
+    room.clock.now += 1
+    await press(room, "st0")
+    assert (await confusion(room))["active_count"] == 2  # שתי לחיצות של אותו סטודנט הן עדיין סטודנט אחד
+
+
+@pytest_async
+async def test_pulse_decays_after_180_seconds_and_the_screen_is_told(make_class):
+    room = await class_of(make_class, 4)
+    await press(room, "st0")
+    room.clock.now += 100
+    await press(room, "st1")
+    live = await room.facade._attendance.live(room.id)
+    with room.facade._hub.subscribe(room.facade._hub.lecturer_channel(room.id)) as desk:
+        # st0 לחץ בשנייה 0 ו-st1 בשנייה 100, ולכן הם דועכים בשניות 180 ו-280
+        for wait, active in ((79, 2), (1, 1), (99, 1), (1, 0)):
+            room.clock.now += wait
+            assert (await confusion(room))["active_count"] == active
+            room.facade._confusion.publish_changes(live)
+        pushed = [e["active_count"] for e in events_of(drain(desk), "confusion_pulse")]
+        room.facade._confusion.publish_changes(live)
+        assert drain(desk) == []  # דבר לא השתנה, ולכן לא נשלח כלום
+    assert pushed[-1] == 0
+
+
+@pytest_async
+@pytest.mark.parametrize("size,pressed,percent,alert", [(8, 1, 12, False), (41, 10, 24, False), (8, 2, 25, True), (3, 3, 100, True)])
+async def test_alert_threshold(make_class, size, pressed, percent, alert):
+    room = await class_of(make_class, size)
+    with room.facade._hub.subscribe(room.facade._hub.lecturer_channel(room.id)) as desk, \
+            room.facade._hub.subscribe(room.facade._hub.student_channel(room.id)) as phones:
+        await press(room, *(f"st{i}" for i in range(pressed)))
+        event = events_of(drain(desk), "confusion_pulse")[-1]
+        assert drain(phones) == []
+    assert (event["active_count"], event["active_percent"], event["alert"]) == (pressed, percent, alert)
+    assert set(event) == {"type", "active_count", "active_percent", "alert", "timeline"}
+    assert "st0" not in str(event) and "סטודנט" not in str(event)
+
+
+@pytest_async
+async def test_timeline_is_persisted_on_close_without_identities(make_class, repo, tmp_path, clock):
+    room = await class_of(make_class, 4)
+    room.clock.now += 34 * 60 + 10
+    await press(room, "st0", "st1")
+    room.clock.now += 6 * 60
+    final = await room.facade.close_session(room.id, None)
+    await room.facade.shutdown()
+
+    stored = repo.get_record("sessions", room.id)["confusion_timeline"]
+    assert stored["duration_minutes"] == 40 and stored == final["confusion_timeline"]
+    assert [(b["minute"], b["presses"], b["active_percent"]) for b in stored["buckets"]] == [
+        (34, 2, 50), (35, 0, 50), (36, 0, 50), (37, 0, 50)]
+    assert stored["peaks"] == [{"minute": 34, "active_count": 2, "active_percent": 50}]
+    assert "st0" not in str(stored)
+
+    restarted = build_facade(repo, tmp_path, clock=clock)
+    view = (await restarted.get_attendance(room.id))["confusion"]
+    assert (view["active_count"], view["alert"], len(view["timeline"])) == (0, False, 41)
+    assert view["timeline"][34]["active_percent"] == 50 and view["timeline"][0]["active_percent"] == 0
+    with pytest.raises(SessionClosedError):
+        await restarted.press_confusion_pulse(room.id, room.tokens["st0"])
+    await restarted.shutdown()
+
+
+def test_timeline_length_is_bounded_and_nearby_minutes_are_one_peak():
+    log = ConfusionLog(0.0)
+    log.press("a", 30.0, 10)
+    assert len(log.timeline(3 * 24 * 3600.0, 10)) == 120  # שיעור שנשכח פתוח שלושה ימים
+    buckets = [{"minute": m, "presses": 1, "active_count": p, "active_percent": p} for m, p in
+               ((10, 20), (11, 30), (14, 25), (16, 28), (40, 5), (60, 9), (80, 8))]
+    assert [p["minute"] for p in confusion_peaks(buckets)] == [11, 16, 60]
+
+
+def test_pulse_over_http(client, alice):
+    _, session = alice.setup_session()
+    sid, token = session["id"], student_token(client, session, "דנה לוי")
+    url = f"/api/sessions/{sid}/pulse"
+    with client.websocket_connect(f"/ws/lecturer/{sid}") as desk:
+        desk.send_json({"token": alice.token})
+        next_event(desk, "ready")
+        assert client.post(url, data={"student_token": "x.y"}).status_code == 401
+        assert client.post(url, data={"student_token": token}).json() == {"status": "received", "cooldown_seconds": 60}
+        event = next_event(desk, "confusion_pulse")
+    assert (event["active_count"], event["active_percent"], event["alert"]) == (1, 100, True)
+    again = client.post(url, data={"student_token": token})
+    assert again.status_code == 429 and 0 < int(again.headers["retry-after"]) <= 60

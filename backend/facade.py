@@ -11,6 +11,7 @@ from services.anti_cheat_service import AntiCheatService
 from services.attendance_service import AttendanceService
 from services.auth_service import AuthService
 from services.challenge_service import ChallengeService
+from services.confusion_pulse_service import ConfusionPulseService
 from services.course_service import CourseService
 from services.csv_utils import decode_csv
 from services.insights_service import InsightsService
@@ -45,6 +46,7 @@ class SmartClassFacade:
         challenge_service: ChallengeService,
         presence_service: StudentPresenceService,
         session_pulse: SessionPulse,
+        confusion_service: ConfusionPulseService,
         student_passes: IStudentPassSigner,
     ):
         self._auth = auth_service
@@ -58,6 +60,7 @@ class SmartClassFacade:
         self._challenges = challenge_service
         self._presence = presence_service
         self._pulse = session_pulse
+        self._confusion = confusion_service
         self._passes = student_passes
 
     @classmethod
@@ -144,7 +147,8 @@ class SmartClassFacade:
         return [s.to_dict() for s in await asyncio.to_thread(self._attendance.list_sessions, course.id)]
 
     async def get_attendance(self, session_id: str) -> dict:
-        return await self._attendance.attendance_view(session_id)
+        view = await self._attendance.attendance_view(session_id)
+        return {**view, "confusion": self._confusion.view(await self._attendance.live(session_id))}
 
     async def close_session(self, session_id: str, final_headcount: int | None) -> dict:
         return await self._attendance.close_session(session_id, final_headcount)
@@ -246,6 +250,12 @@ class SmartClassFacade:
         session_id = await self._attendance.session_id_of_poll(poll_id)
         await self.owned_session(lecturer_id, session_id)
         return await self._attendance.poll_results(session_id, poll_id)
+
+    # ==========================================
+    # דופק הבלבול
+    # ==========================================
+    async def press_confusion_pulse(self, session_id: str, student_token: str) -> dict:
+        return await self._confusion.press(session_id, self._passes.verify(session_id, student_token))
 
     # ==========================================
     # AI והשוואת מטלות

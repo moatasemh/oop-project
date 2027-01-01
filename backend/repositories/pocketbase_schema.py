@@ -73,6 +73,7 @@ COLLECTIONS: dict[str, list[dict]] = {
         _number("final_headcount"),
         _date("opened_at"),
         _date("closed_at"),
+        _json("confusion_timeline"),
     ],
     "attendance": [
         _text("session_id", required=True),

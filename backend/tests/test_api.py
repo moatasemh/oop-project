@@ -17,6 +17,7 @@ PUBLIC_API = {
     "/api/sessions/{session_id}/names", "/api/attendance/checkin", "/api/messages",
     "/api/polls/active", "/api/polls/vote", "/api/student/repos/compare",
     "/api/sessions/{session_id}/scan", "/api/sessions/{session_id}/challenge/{challenge_id}/respond",
+    "/api/sessions/{session_id}/pulse",
 }
 API_ROUTES = [r for r in main.app.routes if isinstance(r, APIRoute) and r.path.startswith("/api/")]
 LECTURER_ROUTES = [r for r in API_ROUTES if r.path not in PUBLIC_API]

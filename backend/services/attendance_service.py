@@ -122,6 +122,7 @@ class AttendanceService:
             live.session.status = SessionStatus.CLOSED.value
             self._close_active_poll(live)
             self.anti_cheat.refresh(live)
+            confusion = live.confusion.summary(self.anti_cheat.clock(), len(live.records))
 
         if final_headcount is None:
             # סגירה בלי מספר אינה מבטלת ספירה שכבר נעשתה מהתמונה
@@ -130,6 +131,7 @@ class AttendanceService:
             "status": SessionStatus.CLOSED.value,
             "final_headcount": final_headcount,
             "closed_at": utc_now(),
+            "confusion_timeline": confusion,
         }
         try:
             await self.writes.flush()
@@ -139,6 +141,7 @@ class AttendanceService:
             raise
         live.session.final_headcount = changes["final_headcount"]
         live.session.closed_at = changes["closed_at"]
+        live.session.confusion_timeline = confusion
         await self.headcount_changed(session_id)
 
         self.hub.publish(self.hub.lecturer_channel(session_id), {"type": "session_closed"})

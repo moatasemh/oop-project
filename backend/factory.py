@@ -9,6 +9,7 @@ from services.anti_cheat_service import AntiCheatService
 from services.attendance_service import AttendanceService
 from services.auth_service import AuthService
 from services.challenge_service import ChallengeService
+from services.confusion_pulse_service import ConfusionPulseService
 from services.course_service import CourseService
 from services.demo_seeder import DemoSeeder
 from services.github_client import GitHubClient
@@ -101,6 +102,7 @@ class SystemFactory:
             uploads_dir=uploads_dir,
         )
         challenges = ChallengeService(attendance, anti_cheat, writes, hub)
+        confusion = ConfusionPulseService(attendance, hub, clock)
         if settings.seed_demo:
             DemoSeeder(auth, courses, DEMO_ROSTER_CSV).seed_if_empty()
 
@@ -119,6 +121,7 @@ class SystemFactory:
             anti_cheat_service=anti_cheat,
             challenge_service=challenges,
             presence_service=StudentPresenceService(attendance, anti_cheat, challenges, passes, hub),
-            session_pulse=SessionPulse(attendance, anti_cheat, hub),
+            session_pulse=SessionPulse(attendance, anti_cheat, confusion, hub),
+            confusion_service=confusion,
             student_passes=passes,
         )

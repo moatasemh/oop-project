@@ -16,8 +16,8 @@ from factory import SystemFactory
 from models.anti_cheat import RequestOrigin
 from models.domain import ClassSession, Course, Lecturer
 from models.exceptions import (
-    ConflictError, DomainError, ExternalServiceError, InvalidCredentialsError, ResourceNotFoundError,
-    StaleQrError,
+    ConflictError, DomainError, ExternalServiceError, InvalidCredentialsError, RateLimitedError,
+    ResourceNotFoundError, StaleQrError,
 )
 from settings import FRONTEND_DIR
 
@@ -65,15 +65,17 @@ async def add_security_headers(request: Request, call_next):
 
 @app.exception_handler(DomainError)
 async def domain_exception_handler(request: Request, exc: DomainError):
-    status_code = 400
+    status_code, headers = 400, None
     if isinstance(exc, InvalidCredentialsError): status_code = 401
     elif isinstance(exc, StaleQrError): status_code = 403
     elif isinstance(exc, ResourceNotFoundError): status_code = 404
     elif isinstance(exc, ConflictError): status_code = 409
+    elif isinstance(exc, RateLimitedError):
+        status_code, headers = 429, {"Retry-After": str(exc.retry_after_s)}
     elif isinstance(exc, ExternalServiceError):
         status_code = 502
         logger.error("%s %s failed", request.method, request.url.path, exc_info=exc)
-    return JSONResponse(status_code=status_code, content={"detail": str(exc)})
+    return JSONResponse(status_code=status_code, content={"detail": str(exc)}, headers=headers)
 
 
 # ==========================================
@@ -410,6 +412,11 @@ async def vote(
     answer: str = Form(...),
 ):
     return await facade.vote_in_poll(session_id, poll_id, student_token, answer)
+
+
+@app.post("/api/sessions/{session_id}/pulse")
+async def press_confusion_pulse(session_id: str, facade: Facade, student_token: str = Form(...)):
+    return await facade.press_confusion_pulse(session_id, student_token)
 
 
 @app.get("/api/student/repos/compare")

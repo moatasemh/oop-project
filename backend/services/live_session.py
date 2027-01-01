@@ -6,6 +6,7 @@ from functools import lru_cache
 
 from models.anti_cheat import Attendee, CheckInFacts, SessionSnapshot
 from models.domain import AttendanceRecord, ClassSession, Course, Enrollment, VerificationLevel
+from models.engagement import ConfusionLog
 from models.exceptions import ConflictError
 
 
@@ -53,6 +54,10 @@ class LiveSession:
         self.device_history: dict[str, set[str]] = {}    # student_id -> מכשירים משיעורים קודמים בקורס
         self.presence: dict[str, dict[object, bool]] = {}  # student_id -> חיבור פתוח -> האם הדף גלוי
         self.last_audit_alert: dict | None = None
+        # בשיעור שנטען אחרי סגירה הגרף משוחזר ממה שנשמר
+        opened_at = parse_time(session.opened_at).timestamp() if session.opened_at else 0.0
+        self.confusion = ConfusionLog(opened_at, session.confusion_timeline.get("buckets", ()))
+        self.last_confusion: dict | None = None
         self.roster: dict[str, Enrollment] = {}
         self._by_name: dict[str, list[Enrollment]] = {}
         known = {e.id for e in roster}
