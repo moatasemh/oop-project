@@ -17,7 +17,7 @@ PUBLIC_API = {
     "/api/sessions/{session_id}/names", "/api/attendance/checkin", "/api/messages",
     "/api/polls/active", "/api/polls/vote", "/api/student/repos/compare",
     "/api/sessions/{session_id}/scan", "/api/sessions/{session_id}/challenge/{challenge_id}/respond",
-    "/api/sessions/{session_id}/pulse",
+    "/api/sessions/{session_id}/pulse", "/api/sessions/{session_id}/feedback", "/api/stats/public",
 }
 API_ROUTES = [r for r in main.app.routes if isinstance(r, APIRoute) and r.path.startswith("/api/")]
 LECTURER_ROUTES = [r for r in API_ROUTES if r.path not in PUBLIC_API]
@@ -86,6 +86,8 @@ def test_lecturer_cannot_reach_another_lecturers_resources(client, alice, bob):
         ("GET", f"{s}/audit", {}), ("POST", f"{s}/challenge", {}),
         ("POST", f"{s}/polls", {"data": {"question": "?", "options": "a,b"}}),
         ("POST", f"{s}/polls/quick", {"json": {"template": "pace"}}), ("POST", f"{s}/polls/{poll['id']}/close", {}),
+        ("GET", f"{s}/feedback/summary", {}), ("POST", f"{s}/brief", {}), ("GET", f"{s}/brief", {}),
+        ("GET", f"{c}/trends", {}),
         ("POST", f"{s}/summarize", {"data": {"text": "x"}}), ("GET", f"/api/polls/{poll['id']}/results", {}),
     ]
     # כל נתיב עם מזהה של משאב חייב להופיע ברשימת הניסיונות

@@ -219,6 +219,11 @@ async def list_sessions(course: OwnedCourse, facade: Facade):
     return {"sessions": await facade.list_sessions(course)}
 
 
+@app.get("/api/courses/{course_id}/trends")
+async def course_trends(course: OwnedCourse, facade: Facade):
+    return await facade.course_trends(course)
+
+
 @app.post("/api/courses/{course_id}/review-homework")
 async def review_homework(course: OwnedCourse, facade: Facade, file: UploadFile = File(...)):
     return await facade.review_homework(course, await file.read())
@@ -313,6 +318,21 @@ async def get_poll_results(poll_id: str, lecturer: CurrentLecturer, facade: Faca
     return {"results": await facade.get_poll_results(lecturer.id, poll_id)}
 
 
+@app.get("/api/sessions/{session_id}/feedback/summary")
+async def feedback_summary(session: OwnedSession, facade: Facade):
+    return await facade.feedback_summary(session.id)
+
+
+@app.post("/api/sessions/{session_id}/brief")
+async def generate_brief(session: OwnedSession, facade: Facade):
+    return await facade.generate_brief(session)
+
+
+@app.get("/api/sessions/{session_id}/brief")
+async def get_brief(session: OwnedSession, facade: Facade):
+    return await facade.get_brief(session.id)
+
+
 @app.post("/api/sessions/{session_id}/summarize")
 async def summarize_lecture(
     session: OwnedSession, facade: Facade, text: str = Form(""), file: UploadFile | None = File(None)
@@ -335,6 +355,10 @@ def get_public_url(lecturer: CurrentLecturer, facade: Facade):
 # ==========================================
 # סטודנטים (ציבורי, ללא התחברות)
 # ==========================================
+@app.get("/api/stats/public")
+async def public_stats(facade: Facade): return await facade.public_stats()
+
+
 @app.get("/api/sessions/active")
 async def get_active_session(facade: Facade, session_id: str = "", course_id: str = ""):
     return {"session": await facade.get_public_session(session_id, course_id)}
@@ -417,6 +441,19 @@ async def vote(
 @app.post("/api/sessions/{session_id}/pulse")
 async def press_confusion_pulse(session_id: str, facade: Facade, student_token: str = Form(...)):
     return await facade.press_confusion_pulse(session_id, student_token)
+
+
+class FeedbackBody(BaseModel):
+    student_token: str
+    clarity_rating: int
+    pace_rating: str
+    tags: list[str] = []
+    comment: str = ""
+
+
+@app.post("/api/sessions/{session_id}/feedback")
+async def submit_feedback(session_id: str, body: FeedbackBody, facade: Facade):
+    return await facade.submit_feedback(session_id, **body.model_dump())
 
 
 @app.get("/api/student/repos/compare")

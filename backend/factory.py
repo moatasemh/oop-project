@@ -5,6 +5,7 @@ from interfaces.repository import IDataRepository
 from repositories.pocketbase_repo import PocketBaseRepository
 from repositories.pocketbase_schema import PocketBaseSchemaManager
 from services.ai_service import AIService
+from services.analytics_service import AnalyticsService
 from services.anti_cheat_service import AntiCheatService
 from services.attendance_service import AttendanceService
 from services.auth_service import AuthService
@@ -12,6 +13,7 @@ from services.challenge_service import ChallengeService
 from services.confusion_pulse_service import ConfusionPulseService
 from services.course_service import CourseService
 from services.demo_seeder import DemoSeeder
+from services.feedback_service import FeedbackService
 from services.github_client import GitHubClient
 from services.insights_service import InsightsService
 from services.job_store import JobStore
@@ -27,6 +29,7 @@ from strategies.anti_cheat.live_challenge import LiveChallengeStrategy
 from strategies.anti_cheat.network_colocation import ClientNetwork, NetworkCoLocationStrategy
 from strategies.anti_cheat.presence_engagement import PresenceEngagementStrategy
 from strategies.anti_cheat.rolling_qr import RollingQRStrategy
+from strategies.brief_strategy import GeminiBriefStrategy, RuleBasedBriefStrategy
 from strategies.export_strategy import ExcelExportStrategy, MoodleCsvExportStrategy
 from strategies.security_strategy import HmacJwtSigner, HmacStudentPassSigner, Pbkdf2PasswordHasher
 from strategies.similarity_strategy import TokenShingleSimilarity
@@ -103,6 +106,17 @@ class SystemFactory:
         )
         challenges = ChallengeService(attendance, anti_cheat, writes, hub)
         confusion = ConfusionPulseService(attendance, hub, clock)
+        ai = AIService(settings.gemini_api_key)
+        feedback = FeedbackService(
+            repo=repo,
+            attendance=attendance,
+            writes=writes,
+            hub=hub,
+            ai_brief=GeminiBriefStrategy(ai),
+            fallback_brief=RuleBasedBriefStrategy(),
+            secret=settings.jwt_secret,
+            clock=clock,
+        )
         if settings.seed_demo:
             DemoSeeder(auth, courses, DEMO_ROSTER_CSV).seed_if_empty()
 
@@ -115,13 +129,15 @@ class SystemFactory:
                 github_client=GitHubClient(),
                 similarity_strategy=TokenShingleSimilarity(k=6),
             ),
-            insights_service=InsightsService(repo, AIService()),
+            insights_service=InsightsService(repo, ai),
             realtime_hub=hub,
             job_store=JobStore(),
             anti_cheat_service=anti_cheat,
             challenge_service=challenges,
-            presence_service=StudentPresenceService(attendance, anti_cheat, challenges, passes, hub),
+            presence_service=StudentPresenceService(attendance, anti_cheat, challenges, feedback, passes, hub),
             session_pulse=SessionPulse(attendance, anti_cheat, confusion, hub),
             confusion_service=confusion,
+            feedback_service=feedback,
+            analytics_service=AnalyticsService(repo, writes),
             student_passes=passes,
         )

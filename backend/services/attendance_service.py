@@ -12,14 +12,14 @@ from models.anti_cheat import RequestOrigin
 from models.domain import (
     AttendanceRecord, ClassSession, Course, Enrollment, SessionStatus, VerificationLevel,
 )
-from models.engagement import CUSTOM_POLL, MARKABLE_POLLS, POLL_TEMPLATES
+from models.engagement import CUSTOM_POLL, FEEDBACK_WINDOW_S, MARKABLE_POLLS, POLL_TEMPLATES
 from models.exceptions import (
     ConflictError, ExternalServiceError, InvalidCredentialsError, ResourceNotFoundError,
     SessionClosedError, ValidationError,
 )
 from repositories.query import equals, new_record_id, stable_record_id
 from services.anti_cheat_service import AntiCheatService
-from services.live_session import LiveSession, utc_now
+from services.live_session import LiveSession, checkin_seconds, utc_now
 from services.realtime_hub import RealtimeHub
 from services.write_queue import WriteQueue
 
@@ -132,6 +132,7 @@ class AttendanceService:
             "final_headcount": final_headcount,
             "closed_at": utc_now(),
             "confusion_timeline": confusion,
+            "checkin_seconds": checkin_seconds(list(live.records.values())),
         }
         try:
             await self.writes.flush()
@@ -139,13 +140,15 @@ class AttendanceService:
         except BaseException:
             live.session.status = SessionStatus.OPEN.value  # המרצה יוכל לנסות לסגור שוב
             raise
-        live.session.final_headcount = changes["final_headcount"]
-        live.session.closed_at = changes["closed_at"]
-        live.session.confusion_timeline = confusion
+        for name, value in changes.items():
+            setattr(live.session, name, value)
         await self.headcount_changed(session_id)
 
         self.hub.publish(self.hub.lecturer_channel(session_id), {"type": "session_closed"})
         self.hub.publish(self.hub.student_channel(session_id), {"type": "session_closed"})
+        self.hub.publish(
+            self.hub.student_channel(session_id), {"type": "session_closed_feedback", "closes_in_s": FEEDBACK_WINDOW_S}
+        )
         return self._closed_summary(live)
 
     def _closed_summary(self, live: LiveSession) -> dict:
@@ -220,6 +223,7 @@ class AttendanceService:
             live.votes.setdefault(vote["poll_id"], {})[vote["student_id"]] = _vote_view(vote)
         for poll in self.repo.get_records("polls", in_session, "created"):
             live.polls[poll["id"]] = _poll_state(poll, live.session.is_open)
+        live.exit_tickets = {t["voter_hash"]: ticket_view(t) for t in self.repo.get_records("exit_tickets", in_session)}
         live.device_history = self._load_device_history(course["id"], session_id)
         live.challenges = [
             history_view(c) for c in self.repo.get_records("challenges", in_session, "started_at")
@@ -632,6 +636,16 @@ def _message_view(message: dict) -> dict:
 
 def _vote_view(vote: dict) -> dict:
     return {k: vote.get(k, "") for k in ("student_id", "student_name", "answer")}
+
+
+def ticket_view(ticket: dict) -> dict:
+    """משוב בלי voter_hash, כדי שלא יוכל להישלח למרצה בטעות."""
+    return {
+        "clarity_rating": ticket["clarity_rating"],
+        "pace_rating": ticket["pace_rating"],
+        "tags": ticket.get("tags") or [],
+        "comment": ticket.get("comment") or "",
+    }
 
 
 def history_view(challenge: dict) -> dict:

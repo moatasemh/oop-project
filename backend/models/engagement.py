@@ -1,4 +1,4 @@
-"""מודלים של השתתפות חיה בשיעור: תבניות סקר מוכנות ודופק הבלבול."""
+"""מודלים של השתתפות ומשוב: תבניות סקר מוכנות, דופק הבלבול וכרטיס יציאה."""
 import math
 from dataclasses import dataclass
 
@@ -21,6 +21,11 @@ POLL_TEMPLATES = {template.id: template for template in (
 )}
 # רק בסקרים האלה יש תשובה נכונה שהמרצה יכול לסמן בדיעבד
 MARKABLE_POLLS = {"board_abcd", CUSTOM_POLL}
+
+FEEDBACK_WINDOW_S = 15 * 60  # אחרי סגירת השיעור
+MAX_COMMENT_LENGTH = 400
+PACE_RATINGS = ("too_slow", "just_right", "too_fast")
+FEEDBACK_TAGS = ("דוגמאות טובות", "מהיר מדי", "חסר תרגול", "ברור ומסודר", "צריך חזרה")
 
 PULSE_ACTIVE_S = 180    # כל לחיצה נחשבת 3 דקות ואז דועכת
 PULSE_COOLDOWN_S = 60

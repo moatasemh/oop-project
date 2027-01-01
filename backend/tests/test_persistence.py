@@ -71,6 +71,12 @@ def test_get_record_returns_none_for_missing_or_malformed_id(pb):
     pb._session.request.assert_not_called()
 
 
+def test_count_does_not_load_the_records(pb):
+    pb._session.request.return_value = FakeResponse({"items": [{"id": "r1"}], "totalItems": 100_000})
+    assert pb.count_records("attendance", equals(course_id="c1")) == 100_000
+    assert pb._session.request.call_args.kwargs["params"] == {"perPage": 1, "fields": "id", "filter": 'course_id="c1"'}
+
+
 def test_errors_do_not_leak_internal_urls(pb):
     pb._session.request.return_value = FakeResponse(status=500)
     with pytest.raises(ExternalServiceError) as err:

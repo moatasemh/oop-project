@@ -1,4 +1,5 @@
 import asyncio
+import math
 import re
 from collections import Counter
 from datetime import datetime, timezone
@@ -22,6 +23,21 @@ def format_time(timestamp: float) -> str:
 @lru_cache(maxsize=4096)
 def parse_time(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def checkin_seconds(records: list[AttendanceRecord]) -> float:
+    """
+    מהירות הרישום: הזמן מהנרשם הראשון עד ש-90% נרשמו. מאחר אחד בדקה ה-40 לא הופך
+    רישום של חצי דקה לרישום של 40 דקות. סימון ידני אינו נספר.
+    """
+    times = sorted(
+        r.checked_in_at for r in records
+        if r.checked_in_at and r.verification_level != VerificationLevel.MANUAL_OVERRIDE.value
+    )
+    if not times:
+        return 0.0
+    most = times[math.ceil(0.9 * len(times)) - 1]
+    return round((parse_time(most) - parse_time(times[0])).total_seconds(), 1)
 
 
 def name_key(name: str) -> str:
@@ -58,6 +74,7 @@ class LiveSession:
         opened_at = parse_time(session.opened_at).timestamp() if session.opened_at else 0.0
         self.confusion = ConfusionLog(opened_at, session.confusion_timeline.get("buckets", ()))
         self.last_confusion: dict | None = None
+        self.exit_tickets: dict[str, dict] = {}      # voter_hash -> משוב. מזהה הסטודנט לא נשמר בשום מקום
         self.roster: dict[str, Enrollment] = {}
         self._by_name: dict[str, list[Enrollment]] = {}
         known = {e.id for e in roster}

@@ -90,6 +90,10 @@ class PocketBaseRepository(IDataRepository):
                 return records
             page += 1
 
+    def count_records(self, collection: str, filter_str: str = "") -> int:
+        params = {"perPage": 1, "fields": "id", **({"filter": filter_str} if filter_str else {})}
+        return self.request("GET", f"/api/collections/{collection}/records", params=params)["totalItems"]
+
     def get_record(self, collection: str, record_id: str) -> dict | None:
         if not is_record_id(record_id):
             return None
