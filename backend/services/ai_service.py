@@ -54,8 +54,7 @@ def extract_audio(video_bytes: bytes) -> bytes | None:
 
 
 class AIService:
-    def __init__(self):
-        api_key = os.getenv("GEMINI_API_KEY")
+    def __init__(self, api_key: str | None = None):
         self.client = genai.Client(
             api_key=api_key,
             http_options=types.HttpOptions(timeout=CALL_TIMEOUT_MS),
@@ -106,6 +105,11 @@ class AIService:
                     print(f"⚠️ Summary {model} שגיאה: {exc}")
                     break
         raise ExternalServiceError(f"שגיאה בסיכום AI: {last_exc}")
+
+    def generate_text(self, instructions: str, content: str) -> str:
+        if not self.client:
+            raise ExternalServiceError("מפתח GEMINI_API_KEY לא מוגדר בשרת.")
+        return self._generate_with_retry([instructions, content])
 
     def summarize_content(
         self,

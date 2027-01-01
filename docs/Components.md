@@ -79,6 +79,8 @@
   * **Responsibilities:** Contract `media_type()`, `file_extension()`, and `export(students: list, records: list, session_id: str = "") -> bytes` for attendance report generation.
 * **`IAntiCheatSignalStrategy(ABC)` (`backend/interfaces/strategies.py`)**
   * **Responsibilities:** Contract `evaluate(snapshot: SessionSnapshot) -> dict[str, list[TrustSignal]]` for one trust signal, evaluated as a pure function of the whole class.
+* **`IBriefStrategy(ABC)` (`backend/interfaces/strategies.py`)**
+  * **Responsibilities:** Contract for turning a lesson's feedback, polls and confusion peaks into a pre-lecture brief.
 * **`ISimilarityStrategy(ABC)` (`backend/strategies/similarity_strategy.py`)**
   * **Responsibilities:** Contract `fingerprint(sources: dict[str, str]) -> set[int]` and `score(a: set[int], b: set[int]) -> float` for code similarity comparison.
 
@@ -104,6 +106,12 @@
   * **Responsibilities:** Identifies student WebSocket connections and reports page visibility to `AntiCheatService`.
 * **`SessionPulse` (`backend/services/session_pulse.py`)**
   * **Responsibilities:** Pushes the rotating QR token every 4 seconds and re-evaluates time-based signals while a lecturer is connected.
+* **`ConfusionPulseService` (`backend/services/confusion_pulse_service.py`)**
+  * **Responsibilities:** Accepts anonymous "I'm lost" presses (one per minute per student), computes the share of the class that pressed in the last 3 minutes, and pushes the meter to the lecturer.
+* **`FeedbackService` (`backend/services/feedback_service.py`)**
+  * **Responsibilities:** Stores anonymous exit tickets, blocks duplicates with a keyed hash, summarizes them, and creates the pre-lecture brief through the injected `IBriefStrategy` implementations.
+* **`AnalyticsService` (`backend/services/analytics_service.py`)**
+  * **Responsibilities:** Computes the trends of one course and the cached system-wide totals.
 * **`AIService` (`backend/services/ai_service.py`)**
   * **Responsibilities:** Encapsulates Google Gemini API calls (`_generate_with_retry`) with audio extraction (`extract_audio`) to generate Markdown lecture summaries (`summarize_content`).
 * **`RepoComparisonService` (`backend/services/repo_comparison_service.py`)**
@@ -124,6 +132,8 @@
   * **Responsibilities:** Computes class-level suspicion (`calculate`) from the ratio/delta between registered check-ins, active participants, and AI headcount, and classifies each student (`classify_student`) into a `SuspicionLevel` with a Hebrew explanation.
 * **`RollingQRStrategy`, `DeviceCollusionStrategy`, `NetworkCoLocationStrategy`, `PresenceEngagementStrategy`, `HeadcountAuditStrategy`, `LiveChallengeStrategy` (`backend/strategies/anti_cheat/`)**
   * **Responsibilities:** The signals of the trust engine, described in the [README](../README.md#trust-engine).
+* **`GeminiBriefStrategy`, `RuleBasedBriefStrategy` (`IBriefStrategy`) (`backend/strategies/brief_strategy.py`)**
+  * **Responsibilities:** Write the Hebrew brief with Gemini, or with fixed rules when Gemini is missing, slow or failing.
 * **`ExcelExportStrategy(IExportStrategy)` (`backend/strategies/export_strategy.py`)**
   * **Responsibilities:** Exports attendance rosters, statuses, verification levels, and the uploaded classroom photo (when available for `session_id`) into an `.xlsx` Excel spreadsheet (`export`).
 * **`TokenShingleSimilarity(ISimilarityStrategy)` (`backend/strategies/similarity_strategy.py`)**

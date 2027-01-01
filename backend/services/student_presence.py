@@ -6,6 +6,7 @@ from models.exceptions import DomainError, InvalidCredentialsError
 from services.anti_cheat_service import AntiCheatService
 from services.attendance_service import AttendanceService
 from services.challenge_service import ChallengeService
+from services.feedback_service import FeedbackService
 from services.realtime_hub import RealtimeHub
 
 
@@ -34,12 +35,14 @@ class StudentPresenceService:
         attendance: AttendanceService,
         anti_cheat: AntiCheatService,
         challenges: ChallengeService,
+        feedback: FeedbackService,
         passes: IStudentPassSigner,
         hub: RealtimeHub,
     ):
         self._attendance = attendance
         self._anti_cheat = anti_cheat
         self._challenges = challenges
+        self._feedback = feedback
         self._passes = passes
         self._hub = hub
 
@@ -73,7 +76,7 @@ class StudentPresenceService:
         student_id = self._passes.verify(connection.session_id, token)
         if connection.student_id and connection.student_id != student_id:
             raise InvalidCredentialsError("החיבור כבר שייך לסטודנט אחר.")
-        await self._attendance.require_checked_in(connection.session_id, student_id)
+        live = await self._attendance.require_checked_in(connection.session_id, student_id)
         if not connection.student_id:
             connection.student_id = student_id
             self._hub.join(self._hub.personal_channel(connection.session_id, student_id), connection.events)
@@ -81,6 +84,11 @@ class StudentPresenceService:
             prompt = self._challenges.pending_prompt(connection.session_id, student_id)
             if prompt:
                 connection.events.put_nowait(prompt)
+            if not live.session.is_open:  # השיעור נסגר בזמן שהטלפון היה מנותק
+                connection.events.put_nowait({"type": "session_closed"})
+                invitation = self._feedback.invitation(live, student_id)
+                if invitation:
+                    connection.events.put_nowait(invitation)
         await self._set_presence(connection, visible)
 
     async def _set_presence(self, connection: StudentConnection, visible: bool | None) -> None:

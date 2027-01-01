@@ -7,12 +7,15 @@ from contextlib import contextmanager
 from interfaces.security import IStudentPassSigner
 from models.domain import ClassSession, Course, Lecturer
 from models.exceptions import ResourceNotFoundError, ValidationError
+from services.analytics_service import AnalyticsService
 from services.anti_cheat_service import AntiCheatService
 from services.attendance_service import AttendanceService
 from services.auth_service import AuthService
 from services.challenge_service import ChallengeService
+from services.confusion_pulse_service import ConfusionPulseService
 from services.course_service import CourseService
 from services.csv_utils import decode_csv
+from services.feedback_service import FeedbackService
 from services.insights_service import InsightsService
 from services.job_store import JobStore
 from services.realtime_hub import RealtimeHub
@@ -45,6 +48,9 @@ class SmartClassFacade:
         challenge_service: ChallengeService,
         presence_service: StudentPresenceService,
         session_pulse: SessionPulse,
+        confusion_service: ConfusionPulseService,
+        feedback_service: FeedbackService,
+        analytics_service: AnalyticsService,
         student_passes: IStudentPassSigner,
     ):
         self._auth = auth_service
@@ -58,6 +64,9 @@ class SmartClassFacade:
         self._challenges = challenge_service
         self._presence = presence_service
         self._pulse = session_pulse
+        self._confusion = confusion_service
+        self._feedback = feedback_service
+        self._analytics = analytics_service
         self._passes = student_passes
 
     @classmethod
@@ -144,7 +153,8 @@ class SmartClassFacade:
         return [s.to_dict() for s in await asyncio.to_thread(self._attendance.list_sessions, course.id)]
 
     async def get_attendance(self, session_id: str) -> dict:
-        return await self._attendance.attendance_view(session_id)
+        view = await self._attendance.attendance_view(session_id)
+        return {**view, "confusion": self._confusion.view(await self._attendance.live(session_id))}
 
     async def close_session(self, session_id: str, final_headcount: int | None) -> dict:
         return await self._attendance.close_session(session_id, final_headcount)
@@ -219,17 +229,26 @@ class SmartClassFacade:
     # ==========================================
     # שאלות וסקרים
     # ==========================================
-    async def send_student_message(self, session_id: str, student_id: str, text: str) -> dict:
-        await self._attendance.send_message(session_id, student_id, text)
+    async def send_student_message(self, session_id: str, student_token: str, text: str) -> dict:
+        """שאלה נרשמת על שם הסטודנט ומזכה אותו באמון, ולכן השולח נקבע לפי אישור הכניסה בלבד."""
+        await self._attendance.send_message(session_id, self._passes.verify(session_id, student_token), text)
         return {"status": "success", "message": "השאלה נשלחה"}
 
     async def create_poll(self, session_id: str, question: str, options: list[str]) -> dict:
         return await self._attendance.create_poll(session_id, question, options)
 
+    async def create_quick_poll(self, session_id: str, template_id: str) -> dict:
+        return await self._attendance.create_quick_poll(session_id, template_id)
+
+    async def close_poll(self, session_id: str, poll_id: str, correct_answer: str = "") -> dict:
+        return await self._attendance.close_poll(session_id, poll_id, correct_answer)
+
     async def get_active_poll(self, session_id: str) -> dict | None:
         return await self._attendance.active_poll(session_id)
 
-    async def vote_in_poll(self, session_id: str, poll_id: str, student_id: str, answer: str) -> dict:
+    async def vote_in_poll(self, session_id: str, poll_id: str, student_token: str, answer: str) -> dict:
+        """ההצבעה מחזירה אמון, ולכן נדרש אישור הכניסה ולא רק מזהה, שכל חבר לכיתה יכול לדעת."""
+        student_id = self._passes.verify(session_id, student_token)
         if await self._attendance.vote(session_id, poll_id, student_id, answer):
             return {"status": "success", "message": "הצבעתך נקלטה"}
         return {"status": "already_voted", "message": "כבר הצבעת בסקר זה"}
@@ -238,6 +257,36 @@ class SmartClassFacade:
         session_id = await self._attendance.session_id_of_poll(poll_id)
         await self.owned_session(lecturer_id, session_id)
         return await self._attendance.poll_results(session_id, poll_id)
+
+    # ==========================================
+    # דופק הבלבול
+    # ==========================================
+    async def press_confusion_pulse(self, session_id: str, student_token: str) -> dict:
+        return await self._confusion.press(session_id, self._passes.verify(session_id, student_token))
+
+    # ==========================================
+    # משוב, תדריך ומגמות
+    # ==========================================
+    async def submit_feedback(self, session_id: str, student_token: str, **ticket) -> dict:
+        student_id = self._passes.verify(session_id, student_token)
+        if await self._feedback.submit(session_id, student_id, **ticket):
+            return {"status": "received", "message": "תודה! המשוב נשלח באופן אנונימי."}
+        return {"status": "already_submitted", "message": "כבר שלחת משוב על השיעור הזה."}
+
+    async def feedback_summary(self, session_id: str) -> dict:
+        return await self._feedback.summary(session_id)
+
+    async def generate_brief(self, session: ClassSession) -> dict:
+        return {"brief": await self._feedback.generate_brief(session)}
+
+    async def get_brief(self, session_id: str) -> dict:
+        return {"brief": await self._feedback.stored_brief(session_id)}
+
+    async def course_trends(self, course: Course) -> dict:
+        return await self._analytics.course_trends(course.id)
+
+    async def public_stats(self) -> dict:
+        return await self._analytics.public_stats()
 
     # ==========================================
     # AI והשוואת מטלות

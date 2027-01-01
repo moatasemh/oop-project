@@ -17,6 +17,7 @@ PUBLIC_API = {
     "/api/sessions/{session_id}/names", "/api/attendance/checkin", "/api/messages",
     "/api/polls/active", "/api/polls/vote", "/api/student/repos/compare",
     "/api/sessions/{session_id}/scan", "/api/sessions/{session_id}/challenge/{challenge_id}/respond",
+    "/api/sessions/{session_id}/pulse", "/api/sessions/{session_id}/feedback", "/api/stats/public",
 }
 API_ROUTES = [r for r in main.app.routes if isinstance(r, APIRoute) and r.path.startswith("/api/")]
 LECTURER_ROUTES = [r for r in API_ROUTES if r.path not in PUBLIC_API]
@@ -84,6 +85,9 @@ def test_lecturer_cannot_reach_another_lecturers_resources(client, alice, bob):
         ("GET", f"{s}/export", {}), ("GET", f"{s}/export?format=csv", {}), ("POST", f"{s}/audit", {"files": photo}),
         ("GET", f"{s}/audit", {}), ("POST", f"{s}/challenge", {}),
         ("POST", f"{s}/polls", {"data": {"question": "?", "options": "a,b"}}),
+        ("POST", f"{s}/polls/quick", {"json": {"template": "pace"}}), ("POST", f"{s}/polls/{poll['id']}/close", {}),
+        ("GET", f"{s}/feedback/summary", {}), ("POST", f"{s}/brief", {}), ("GET", f"{s}/brief", {}),
+        ("GET", f"{c}/trends", {}),
         ("POST", f"{s}/summarize", {"data": {"text": "x"}}), ("GET", f"/api/polls/{poll['id']}/results", {}),
     ]
     # כל נתיב עם מזהה של משאב חייב להופיע ברשימת הניסיונות
@@ -120,7 +124,7 @@ def test_auth_endpoints(client, alice):
 def test_public_endpoints_never_leak_secrets(client, alice):
     course, session = alice.setup_session()
     code, sid = session["class_code"], session["id"]
-    student = check_in(client, session, "דנה לוי").json()["record"]
+    token = check_in(client, session, "דנה לוי").json()["student_token"]
     responses = [
         client.get("/api/sessions/active", params={"session_id": sid}),
         client.get("/api/sessions/active", params={"course_id": course["id"]}),
@@ -129,8 +133,9 @@ def test_public_endpoints_never_leak_secrets(client, alice):
         client.get("/api/polls/active", params={"session_id": sid}),
         check_in(client, session, "יוסי כהן"),
         check_in(client, {**session, "class_code": "WRONG1"}, "דנה לוי"),
-        client.post("/api/messages", data={"session_id": sid, "student_id": student["student_id"], "text": "?"}),
+        client.post("/api/messages", data={"session_id": sid, "student_token": token, "text": "?"}),
     ]
+    assert responses[-1].status_code == 200
     for res in responses:
         for secret in (code, "class_code", "@demo.classpulse.edu", "device_hash", "lecturer_id"):
             assert secret not in res.text, res.url
@@ -138,6 +143,41 @@ def test_public_endpoints_never_leak_secrets(client, alice):
     assert responses[1].json()["session"]["id"] == sid
     assert responses[2].status_code == 401
     assert responses[3].json() == {"names": ["דנה לוי", "יוסי כהן"]}
+
+
+def test_questions_require_the_senders_signed_pass(client, alice):
+    course, session = alice.setup_session()
+    sid = session["id"]
+    checked = {name: check_in(client, session, name, device_fingerprint=name).json() for name in ("דנה לוי", "יוסי כהן")}
+    victim, attacker = checked["דנה לוי"], checked["יוסי כהן"]
+    victim_id = victim["record"]["student_id"]
+    elsewhere = alice.post(f"/api/courses/{course['id']}/sessions", data={"title": "שיעור אחר"}).json()
+    other_pass = check_in(client, elsewhere, "דנה לוי", device_fingerprint="דנה לוי").json()["student_token"]
+
+    def view():
+        return alice.get(f"/api/sessions/{sid}/attendance").json()
+
+    def ask(**identity):
+        return client.post("/api/messages", data={"session_id": sid, "text": "שאלה?", **identity})
+
+    before = view()
+    signature = attacker["student_token"].rpartition(".")[2]
+    for forged in (
+        {"student_id": victim_id},
+        {"student_id": victim_id, "student_token": ""},
+        {"student_token": victim_id},
+        {"student_token": f"{victim_id}.{signature}"},
+        {"student_token": other_pass},
+    ):
+        assert ask(**forged).status_code == 401, forged
+    assert view()["messages"] == [] and view()["students"] == before["students"]  # בלי שאלה ובלי זיכוי אמון
+
+    # גם עם אישור תקף, student_id שנוסף לבקשה לא משנה את השולח
+    assert ask(student_token=attacker["student_token"], student_id=victim_id).status_code == 200
+    after = view()
+    assert [m["student_name"] for m in after["messages"]] == ["יוסי כהן"]
+    levels = {s["student_name"]: s["verification_level"] for s in after["students"]}
+    assert levels == {"דנה לוי": "REGISTERED", "יוסי כהן": "VERIFIED_ACTIVE"}
 
 
 def test_active_session_is_never_global(client, alice):

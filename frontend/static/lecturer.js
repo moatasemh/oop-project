@@ -1,76 +1,12 @@
 'use strict';
 
-// sessionStorage ולא localStorage: הטוקן נמחק כשהלשונית נסגרת, ולא נשאר במחשב הכיתה.
-const TOKEN_KEY = 'classpulse:token';
-const getToken = () => sessionStorage.getItem(TOKEN_KEY);
-
 let courses = [];
 let course = null;
 let session = null;
 let socket = null;
-let poll = null;
 let metrics = null;
 const students = new Map();  // student_id -> שורת נוכחות
-const votes = new Map();     // student_id -> הצבעה
 let heldEvents = null;       // אירועים שהגיעו בזמן טעינת המצב המלא, ומופעלים אחריה
-
-// ---------- תקשורת ----------
-async function api(url, { method = 'GET', form, json } = {}) {
-  const headers = { Authorization: `Bearer ${getToken()}` };
-  if (json) headers['Content-Type'] = 'application/json';
-  try {
-    return await request(url, { method, headers, body: json ? JSON.stringify(json) : form && toForm(form) });
-  } catch (err) {
-    if (err.status === 401) logout();
-    throw err;
-  }
-}
-const apiJson = async (url, options) => (await api(url, options)).json();
-
-function notify(text, kind = '') {
-  $('alert').textContent = text;
-  $('alert').className = `notice ${kind}`;
-  show('alert', Boolean(text));
-}
-
-// מחבר טופס לפעולה: מונע שליחה כפולה, מציג המתנה, ומציג שגיאה במקום אחד.
-function onSubmit(formId, action) {
-  const form = $(formId);
-  form.addEventListener('submit', async e => {
-    e.preventDefault();
-    const button = form.querySelector('button[type=submit]');
-    if (button.disabled) return;
-    const label = button.textContent;
-    button.disabled = true;
-    button.setAttribute('aria-busy', 'true');
-    notify('');
-    try { await action(text => { button.textContent = text; }); }
-    catch (err) { notify(err.message, 'bad'); }
-    finally {
-      button.disabled = false;
-      button.removeAttribute('aria-busy');
-      button.textContent = label;
-    }
-  });
-}
-
-async function runJob(job, onTick) {
-  const started = Date.now();
-  while (Date.now() - started < 300000) {
-    const state = await apiJson(`/api/jobs/${job.job_id}`);
-    if (state.status === 'done') return state.result;
-    if (state.status === 'error') throw new Error(state.error || 'המשימה נכשלה.');
-    onTick(`מעבד... ${Math.round((Date.now() - started) / 1000)} שניות`);
-    await sleep(1000);
-  }
-  throw new Error('המשימה חרגה מזמן ההמתנה.');
-}
-
-function download(blob, filename) {
-  const link = el('a', { href: URL.createObjectURL(blob), download: filename });
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
-}
 
 // ---------- התחברות ----------
 let registering = false;
@@ -126,10 +62,12 @@ async function openDashboard(lecturer) {
 }
 
 // ---------- קורסים ----------
+const courseLabel = c => (c.code ? `${c.name} (${c.code})` : c.name);
+
 async function loadCourses(selectId) {
   ({ courses } = await apiJson('/api/courses'));
   const select = $('course-select');
-  select.replaceChildren(...courses.map(c => el('option', { value: c.id }, c.code ? `${c.name} (${c.code})` : c.name)));
+  select.replaceChildren(...courses.map(c => el('option', { value: c.id }, courseLabel(c))));
   if (!courses.length) select.append(el('option', { value: '' }, 'אין עדיין קורסים'));
   select.value = selectId || courses[0]?.id || '';
   await selectCourse(select.value);
@@ -140,11 +78,13 @@ async function selectCourse(courseId) {
   course = courses.find(c => c.id === courseId) || null;
   show('course-panel', Boolean(course));
   show('repos-panel', Boolean(course));
+  show('feedback-panel', Boolean(course));
+  show('settings-btn', Boolean(course));
   show('compare-result', false);
   if (!course) return;
   const current = course.id;
   const [roster, { sessions }] = await Promise.all([
-    apiJson(`/api/courses/${current}/roster`), apiJson(`/api/courses/${current}/sessions`), loadReposStatus(),
+    apiJson(`/api/courses/${current}/roster`), apiJson(`/api/courses/${current}/sessions`), loadReposStatus(), loadTrends(),
   ]);
   if (course?.id !== current) return;  // המרצה כבר עבר לקורס אחר
   $('roster-count').textContent = roster.students.length;
@@ -230,10 +170,11 @@ function leaveSession() {
   socket = null;
   resetTrustPanel();
   session = null;
-  poll = null;
   metrics = null;
   students.clear();
-  votes.clear();
+  resetPoll();
+  resetConfusion();
+  resetFeedback();
   show('session-view', false);
 }
 
@@ -256,11 +197,11 @@ async function enterSession(sessionId) {
 function handleEvent(event) {
   if (heldEvents && event.type !== 'ready') heldEvents.push(event);
   else if (event.type === 'ready') refreshAttendance().catch(err => notify(err.message, 'bad'));
-  else if (handleTrustEvent(event)) return;
+  else if (handleTrustEvent(event) || handlePollEvent(event) || handleFeedbackEvent(event)) return;
+  else if (event.type === 'confusion_pulse') renderConfusion(event);
   else if (event.type === 'attendance') { students.set(event.student.student_id, event.student); metrics = event.metrics; renderStudent(event.student); renderMetrics(); scheduleAudit(); }
   else if (event.type === 'message') addMessage(event.message);
-  else if (event.type === 'vote' && event.poll_id === poll?.id) { votes.set(event.vote.student_id, event.vote); renderPoll(); }
-  else if (event.type === 'session_closed') { session.status = 'closed'; renderSession(); }
+  else if (event.type === 'session_closed') { refreshAttendance().catch(err => notify(err.message, 'bad')); loadTrends(); }
 }
 
 async function refreshAttendance() {
@@ -284,11 +225,12 @@ async function loadAttendance() {
   $('messages').replaceChildren();
   view.messages.forEach(addMessage);
   if (!view.messages.length) $('messages').append(el('p', { className: 'empty' }, 'ממתין לשאלות סטודנטים...'));
-  await setPoll(view.poll);
+  setPoll(view.poll);
   renderSession();
+  renderConfusion(view.confusion);
   renderMetrics();
   setQrToken(view.rolling_qr);
-  await loadAudit();
+  await Promise.all([loadAudit(), loadFeedback()]);
 }
 
 function renderSession() {
@@ -297,6 +239,7 @@ function renderSession() {
   $('class-code').textContent = session.class_code;
   show('projector', open);
   show('close-form', open);
+  show('live-bar', open);
   $('session-mode').value = course.anti_cheat_mode;
 }
 
@@ -359,9 +302,9 @@ onSubmit('close-form', async () => {
   renderSession();
   await reloadSessions();
   if (closed.unsaved_records) {
-    notify(`הרישום נסגר, אך ${closed.unsaved_records} רשומות לא נשמרו במסד הנתונים. יש לייצא את הדוח עכשיו.`, 'bad');
+    notify(`השיעור נסגר, אך ${closed.unsaved_records} רשומות לא נשמרו במסד הנתונים. יש לייצא את הדוח עכשיו.`, 'bad');
   } else {
-    notify(`הרישום נסגר וכל הנתונים נשמרו. ${closed.metrics.checkin_count} סטודנטים נרשמו ב-${closed.metrics.elapsed_seconds.toFixed(1)} שניות.`, 'good');
+    notify(`השיעור נסגר, הנתונים נשמרו והמשוב נשלח לטלפונים. ${closed.metrics.checkin_count} סטודנטים נרשמו ב-${closed.metrics.elapsed_seconds.toFixed(1)} שניות.`, 'good');
   }
 });
 
@@ -399,7 +342,7 @@ onSubmit('audit-form', async onTick => {
   )));
 });
 
-// ---------- שאלות וסקרים ----------
+// ---------- שאלות ----------
 function addMessage(message) {
   const box = $('messages');
   if ([...box.children].some(p => p.dataset.id === message.id)) return;
@@ -407,33 +350,6 @@ function addMessage(message) {
   box.append(el('p', { 'data-id': message.id }, el('strong', {}, `${message.student_name}: `), message.text));
   box.scrollTop = box.scrollHeight;
 }
-
-async function setPoll(next) {
-  poll = next;
-  votes.clear();
-  if (poll) {
-    const { results } = await apiJson(`/api/polls/${poll.id}/results`);
-    results.forEach(v => votes.set(v.student_id, v));
-  }
-  renderPoll();
-}
-
-function renderPoll() {
-  show('poll-results', Boolean(poll));
-  if (!poll) return;
-  $('poll-heading').textContent = poll.question;
-  $('poll-tally').textContent = poll.options
-    .map(option => `${option}: ${[...votes.values()].filter(v => v.answer === option).length}`).join(' | ');
-  $('poll-tbody').replaceChildren(...[...votes.values()].map(v => el('tr', {}, el('td', {}, v.student_name), el('td', {}, v.answer))));
-}
-
-onSubmit('poll-form', async () => {
-  const created = await apiJson(`/api/sessions/${session.id}/polls`, {
-    method: 'POST', form: { question: $('poll-question').value, options: $('poll-options').value },
-  });
-  $('poll-form').reset();
-  await setPoll(created);
-});
 
 onSubmit('summary-form', async onTick => {
   const title = session.title;

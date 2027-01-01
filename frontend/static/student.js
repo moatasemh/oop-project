@@ -19,10 +19,9 @@ const store = {
   remove(key) { try { localStorage.removeItem(key); } catch { /* כנ"ל */ } },
 };
 const identityKey = () => `classpulse:identity:${session.course_id}`;
-const presenceKey = () => `classpulse:present:${session.id}`;
+const presenceKey = id => `classpulse:present:${id}`;
 const ticketKey = () => `classpulse:scan:${sessionId}`;
 const PENDING_KEY = 'classpulse:pending_messages';
-const VOTED_KEY = 'classpulse:voted_polls';
 
 function deviceId() {
   let id = store.read('classpulse:device');
@@ -94,7 +93,7 @@ async function checkIn(button, fields) {
     const identity = { student_id: record.student_id, student_name: record.student_name };
     store.write(identityKey(), identity);
     me = { ...identity, student_token: token };
-    store.write(presenceKey(), me);
+    store.write(presenceKey(session.id), me);
     enterClass();
   } catch (err) {
     feedback(err.message, 'bad');
@@ -150,13 +149,20 @@ function queueMessage(text) {
   store.write(PENDING_KEY, pending);
 }
 
+// אישור הכניסה נשלף בזמן השליחה, ולכן גם שאלות שנשמרו לפני שהוא נדרש יישלחו
+function sendMessage({ session_id, student_id, text }) {
+  const sender = store.read(presenceKey(session_id)) || me;
+  const token = sender?.student_id === student_id ? sender.student_token : '';
+  return request('/api/messages', { method: 'POST', body: toForm({ session_id, student_token: token, text }) });
+}
+
 let syncing = false;
 async function syncPendingMessages() {
   if (syncing || !navigator.onLine) return;
   syncing = true;
   try {
     for (let pending = store.read(PENDING_KEY, []); pending.length; pending = store.read(PENDING_KEY, [])) {
-      try { await request('/api/messages', { method: 'POST', body: toForm(pending[0]) }); }
+      try { await sendMessage(pending[0]); }
       catch (err) { if (err.isTransient) return; }  // שאלה שהשרת דחה סופית לא תחסום את הבאות
       store.write(PENDING_KEY, store.read(PENDING_KEY, []).slice(1));
     }
@@ -169,10 +175,9 @@ $('question-form').addEventListener('submit', async e => {
   const text = box.value.trim();
   if (!text) return;
   const status = $('question-status');
+  if (!me.student_token) { status.textContent = 'אפשר לשלוח שאלות רק מהמכשיר שממנו נרשמת לנוכחות.'; return; }
   try {
-    await request('/api/messages', {
-      method: 'POST', body: toForm({ session_id: sessionId, student_id: me.student_id, text }),
-    });
+    await sendMessage({ session_id: sessionId, student_id: me.student_id, text });
     status.textContent = 'השאלה נשלחה למרצה.';
   } catch (err) {
     if (!err.isTransient) { status.textContent = err.message; return; }
@@ -186,34 +191,6 @@ function updateOfflineBanner() { show('offline-banner', !navigator.onLine); }
 window.addEventListener('online', () => { updateOfflineBanner(); syncPendingMessages(); });
 window.addEventListener('offline', updateOfflineBanner);
 setInterval(syncPendingMessages, 10000);
-
-// ---------- סקרים ----------
-function renderPoll(poll) {
-  const box = $('active-poll');
-  if (!poll) return box.replaceChildren(el('p', { className: 'muted' }, 'אין סקרים פעילים כרגע.'));
-  if (store.read(VOTED_KEY, []).includes(poll.id)) {
-    return box.replaceChildren(el('p', { className: 'notice good' }, 'הצבעתך נקלטה.'));
-  }
-  const status = el('small', { role: 'status' });
-  const buttons = poll.options.map(option =>
-    el('button', { type: 'button', className: 'outline', onclick: () => vote(poll, option, buttons, status) }, option));
-  box.replaceChildren(el('h6', {}, poll.question), ...buttons, status);
-}
-
-async function vote(poll, answer, buttons, status) {
-  buttons.forEach(b => { b.disabled = true; });
-  try {
-    await request('/api/polls/vote', {
-      method: 'POST',
-      body: toForm({ session_id: sessionId, poll_id: poll.id, student_id: me.student_id, answer }),
-    });
-    store.write(VOTED_KEY, [...store.read(VOTED_KEY, []), poll.id].slice(-50));
-    renderPoll(poll);
-  } catch (err) {
-    status.textContent = err.message;
-    buttons.forEach(b => { b.disabled = false; });
-  }
-}
 
 // ---------- השוואת מטלה ----------
 $('compare-form').addEventListener('submit', async e => {
@@ -243,14 +220,16 @@ function enterClass() {
   show('attendance-section', false);
   show('interaction-section');
   $('student-greeting').textContent = `שלום, ${me.student_name}`;
-  renderPoll(null);
+  preparePulse();
   syncPendingMessages();
   show('identity-warning', !me.student_token);
+  show('exit-btn', Boolean(me.student_token) && session.status === 'open' && !store.read(feedbackKey()));
+  if (session.status !== 'open') endSession();
   socket = liveSocket(`/ws/student/${encodeURIComponent(sessionId)}`, {
     hello: () => me.student_token && { type: 'hello', student_token: me.student_token, state: document.visibilityState },
     onEvent: event => {
-      if (event.type === 'poll') renderPoll(event.poll);
-      else if (event.type === 'challenge_prompt') showChallenge(event, answerChallenge);
+      if (handleLiveEvent(event)) return;
+      if (event.type === 'challenge_prompt') showChallenge(event, answerChallenge);
       else if (event.type === 'challenge_result') showChallengeResult(event.challenge_id, event.result);
     },
   });
@@ -283,7 +262,7 @@ async function init() {
   }
 
   banner.textContent = `${session.course_name}: ${session.title}`;
-  me = store.read(presenceKey());
+  me = store.read(presenceKey(session.id));
   if (me) return enterClass();
   if (session.status !== 'open') { banner.textContent += '. רישום הנוכחות סגור.'; return; }
 

@@ -25,8 +25,11 @@ Existing digital classroom tools (video conferencing platforms, static LMS porta
    * **Live Dashboard & Spreadsheet Export:** Real-time attendance table powered by WebSockets with manual override, a live check-in speed timer, and one-click Excel or Moodle CSV export.
 2. **Real-Time & Offline Student Q&A & Suggestions:**
    * Students submit questions, comments, or suggestions from their phones both in real time during class and offline (persisted in PocketBase for asynchronous lecturer review), appearing immediately in the lecturer's console when live and automatically upgrading their verification status to `VERIFIED_ACTIVE`.
-3. **On-the-Spot KISS Polls:**
-   * Lecturers create quick multiple-choice polls during class; students vote on their phones and results stream live to the lecturer's screen.
+3. **One-Click Live Polls, Confusion Pulse & Exit Tickets:**
+   * **Polls:** one click opens "הבנתי / איבדתי", "לוח א-ד" or "קצב השיעור" on every phone, and the bars fill live. Custom polls are also available. Voting raises the student's trust score. See [Live Engagement](#live-engagement).
+   * **"איבדתי אותך ✋":** an anonymous button that drives a live confusion meter, with an alert at 25% of the class.
+   * **Exit ticket:** ending the lesson opens a 10-second anonymous form (clarity, pace, tags, comment) on every phone.
+   * **Pre-lecture brief & trends:** a Hebrew summary of what to repeat next time, written by Gemini or by fixed rules when Gemini is unavailable, and charts of attendance, clarity and confusion across the course.
 4. **AI Class Video & Transcript Summarizer:**
    * Asynchronous background processing of class recordings (`.mp4`) or transcripts (`.txt`) using Google Gemini (`gemini-3.5-flash-lite`) to generate structured Markdown lecture summaries.
 5. **GitHub Homework Repository Comparison:**
@@ -70,9 +73,28 @@ Each signal is a class implementing `IAntiCheatSignalStrategy`. `AntiCheatServic
 
 * **Statuses:** `trusted` (70 and up), `suspicious` (40-69), `flagged` (below 40), `verified_live`, `flagged_unverified`.
 * **Rolling QR:** the token changes every 4 seconds. Opening the link exchanges it for a 3-minute ticket bound to that device, so time spent choosing a name is not penalized.
-* **Student pass:** check-in returns a signed token to the device that checked in. Presence reports and challenge answers require it, so knowing a classmate's name is not enough to answer for them.
+* **Student pass:** check-in returns a signed token to the device that checked in. Presence reports, challenge answers, questions, votes, confusion presses and exit tickets all require it, so knowing a classmate's name or ID is not enough to act for them.
 * **Privacy:** fingerprints, subnets and browsers are stored only as keyed hashes. IP addresses are never stored.
 * **Limits:** a low score is a reason to check, not proof. Two identical phones can produce the same fingerprint, a guess passes the challenge 1 time in 6, and a student whose phone stays locked misses it. Ask everyone to unlock their phone first, and run a poll before the audit: without one, students who leave right after checking in look like students who simply locked their phone.
+
+### Live Engagement
+Everything below is pushed over the existing WebSockets. Students act over HTTP with their signed student pass.
+
+| Endpoint | Who | Purpose |
+| :--- | :--- | :--- |
+| `POST /api/sessions/{id}/polls/quick` | Lecturer | Open a template: `understood`, `board_abcd` or `pace` |
+| `POST /api/sessions/{id}/polls/{poll_id}/close` | Lecturer | Close a poll and optionally mark the right answer |
+| `POST /api/polls/vote` | Student | One vote per student per poll |
+| `POST /api/sessions/{id}/pulse` | Student | "I'm lost", once every 60 seconds. Each press fades after 3 minutes |
+| `POST /api/sessions/{id}/feedback` | Student | Exit ticket, until 15 minutes after the lesson ends |
+| `GET /api/sessions/{id}/feedback/summary` | Lecturer | Ratings, tags, comments, polls and confusion peaks |
+| `POST` / `GET /api/sessions/{id}/brief` | Lecturer | Create or read the pre-lecture brief |
+| `GET /api/courses/{id}/trends` | Lecturer | One point per closed lesson |
+| `GET /api/stats/public` | Anyone | System-wide totals only, cached for 5 minutes |
+
+* **Anonymity:** the lecturer sees how many students pressed, never who. Exit tickets store a keyed hash that only blocks a second ticket, and no endpoint returns it. In a very small class the numbers themselves can still give a student away.
+* **Poll votes are not anonymous:** they count as proof of participation. The names stay hidden until the lecturer opens the list, because that screen is usually projected.
+* **Restart:** confusion presses live in memory until the lesson ends, so a server restart in the middle of a lesson loses them. Votes and exit tickets are saved as they arrive.
 
 ### High-Concurrency Check-In
 1. The session's roster and attendance are held in memory (`LiveSession`), and an `asyncio.Lock` per session makes "already checked in?" and "check in" one atomic step.
@@ -83,7 +105,7 @@ Each signal is a class implementing `IAntiCheatSignalStrategy`. `AntiCheatServic
 ### Applied OOP & SOLID Design Patterns
 * **Facade Pattern (`backend/facade.py`):** `SmartClassFacade` exposes a clean, unified interface to the HTTP layer, hiding the complexity of repositories, AI services, and strategy orchestration.
 * **Factory Pattern (`backend/factory.py`):** `SystemFactory` centralizes object creation and dependency wiring across the application via `bootstrap()`.
-* **Strategy Pattern (`backend/strategies/` & `backend/interfaces/strategies.py`):** Encapsulates interchangeable algorithms behind abstract interfaces (`IHeadcountStrategy`, `ISuspicionStrategy`, `IExportStrategy`, `ISimilarityStrategy`, `IAntiCheatSignalStrategy`).
+* **Strategy Pattern (`backend/strategies/` & `backend/interfaces/strategies.py`):** Encapsulates interchangeable algorithms behind abstract interfaces (`IHeadcountStrategy`, `ISuspicionStrategy`, `IExportStrategy`, `ISimilarityStrategy`, `IAntiCheatSignalStrategy`, `IBriefStrategy`).
 * **Repository Pattern (`backend/repositories/`):** Decouples business logic from PocketBase persistence details via `IDataRepository` (`backend/interfaces/repository.py`).
 
 ---
@@ -96,9 +118,10 @@ oop-project/
 │   ├── interfaces/                    # Abstract contracts (SOLID DIP)
 │   │   ├── repository.py              # IDataRepository
 │   │   ├── security.py                # IPasswordHasher, ITokenSigner, IStudentPassSigner
-│   │   └── strategies.py              # IHeadcountStrategy, ISuspicionStrategy, IExportStrategy, ISimilarityStrategy, IAntiCheatSignalStrategy
+│   │   └── strategies.py              # IHeadcountStrategy, ISuspicionStrategy, IExportStrategy, ISimilarityStrategy, IAntiCheatSignalStrategy, IBriefStrategy
 │   ├── models/
 │   │   ├── anti_cheat.py              # TrustSignal, CheckInFacts, SessionSnapshot, challenge symbols
+│   │   ├── engagement.py              # Poll templates, confusion log, feedback rules
 │   │   ├── domain.py                  # Lecturer, Course, Enrollment, ClassSession, AttendanceRecord, SuspicionReport
 │   │   └── exceptions.py              # DomainError hierarchy
 │   ├── repositories/
@@ -111,6 +134,9 @@ oop-project/
 │   │   ├── attendance_service.py      # Sessions, check-in, Q&A, polls, audit, export
 │   │   ├── anti_cheat_service.py      # Trust score, evidence and audit mode
 │   │   ├── challenge_service.py       # 7-second visual challenge
+│   │   ├── confusion_pulse_service.py # Anonymous confusion meter
+│   │   ├── feedback_service.py        # Exit tickets and pre-lecture brief
+│   │   ├── analytics_service.py       # Course trends and public statistics
 │   │   ├── student_presence.py        # Student WebSocket: identity and page visibility
 │   │   ├── session_pulse.py           # Rotating QR token and time-based signals
 │   │   ├── live_session.py            # In-memory state of one session
@@ -123,7 +149,7 @@ oop-project/
 │   │   ├── demo_seeder.py             # Demo lecturer and course
 │   │   ├── csv_utils.py               # CSV decoding and column detection
 │   │   └── job_store.py               # Background jobs, private to their owner
-│   ├── strategies/                    # Vision, suspicion, export (Excel, Moodle CSV), similarity, security
+│   ├── strategies/                    # Vision, suspicion, brief, export (Excel, Moodle CSV), similarity, security
 │   │   └── anti_cheat/                # One file per trust signal
 │   ├── tests/                         # pytest suite, runs without PocketBase or network access
 │   ├── facade.py                      # SmartClassFacade (single entry point for the HTTP layer)
@@ -135,7 +161,7 @@ oop-project/
 ├── frontend/
 │   ├── lecturer.html                  # Login, registration and live dashboard
 │   ├── student.html                   # Student mobile page (/student)
-│   └── static/                        # common.js, lecturer(-trust).js, student(-trust).js, app.css
+│   └── static/                        # common.js, charts.js, lecturer(-*).js, student(-*).js, app.css
 ├── demo_assets/
 │   └── students.csv                   # 60 fictional students for the demo course
 ├── docs/                              # Software engineering deliverables
@@ -152,6 +178,8 @@ The suite runs over an in-memory repository (`fakes.py`) that can simulate slow 
 * **`test_api.py`:** Tenant isolation on every lecturer route, authentication, data leaks, exports, WebSockets and frontend safety checks.
 * **`test_checkin_engine.py`:** 75 concurrent check-ins with 15 duplicates, restart during a session, outage recovery and flush on close.
 * **`test_anti_cheat.py`:** Every trust signal, the challenge, and a simulated class of 40 students and 10 cheaters. Add `-rP` to print its recall and false positive rate.
+* **`test_polls_pulse_feedback.py`:** One-click polls, confusion decay and cooldown, exit tickets, briefs with and without Gemini, trends and public statistics.
+* **`test_frontend.py`:** No `innerHTML`, no inline scripts, every element used by the scripts exists in its page.
 * **`test_write_queue.py`:** Ordering, retry, rejection and flush timeout of the write queue.
 * **`test_persistence.py`:** Pagination beyond 500 records, token renewal, filter injection, and schema creation and upgrade.
 * **`test_auth.py`**, **`test_services.py`**, **`test_strategies.py`**, **`test_facade_and_repos.py`:** Passwords and tokens, business rules, algorithms, homework comparison.
@@ -241,11 +269,12 @@ Follow these steps to run a complete end-to-end demonstration of the Smart Class
 2. Select a name from the list (the code is filled in by the QR link) and click **"אשר נוכחות"** (Confirm).
 3. The lecturer's live counter and table will update instantly via WebSockets.
 
-### Step 3: Live Q&A & KISS Polls (Features 2 & 3)
+### Step 3: Live Q&A, Polls & Confusion Meter (Features 2 & 3)
 1. **Student side:** Type a question in the text box and click **"שלח שאלה"**. The message will instantly appear in the lecturer's black console.
-2. **Lecturer side:** Enter a poll question and comma-separated options (e.g., `כן, לא`), then click **"צור סקר"**.
+2. **Lecturer side:** In the bar that stays at the top of the screen, click **"הבנתי / איבדתי"**. **"סקר מותאם"** opens a form for your own question.
 3. **Student side:** The poll appears automatically on the phone. Click an option to vote.
-4. **Lecturer side:** Live results stream into the "תוצאות סקר נוכחי" table.
+4. **Lecturer side:** The result bars fill live. After a board question, click **"זו הנכונה"** next to the right answer to see how many got it.
+5. **Student side:** Click **"איבדתי אותך ✋"**. The confusion meter on the dashboard rises, and turns red at 25% of the class.
 
 ### Step 4: AI Lecture Summary (Feature 4)
 1. Under "סיכום שיעור (AI)", upload a short `.mp4` video or `.txt` transcript.
@@ -258,9 +287,10 @@ Follow these steps to run a complete end-to-end demonstration of the Smart Class
 
 4. If more students checked in than were counted, the **"לוח אמינות וזיהוי רמאויות"** panel shows the gap and the ranked suspects. Ask the class to unlock their phones and click **"הפעל אתגר אימות"**. Only the suspects get the challenge.
 
-### Step 6: Close Session & One-Click Excel Export (Feature 1)
-1. At the bottom of the attendance card, enter the final physical headcount and click **"סגור רישום"** (`POST /api/sessions/{session_id}/close`).
-2. Click **"ייצוא CSV ל-Moodle"** (`GET /api/sessions/{session_id}/export?format=csv`) for a file that Moodle imports, or **"ייצוא Excel"** to generate and download a formatted Excel (`XLSX`) spreadsheet containing the full attendance roster, statuses, verification levels, and the uploaded classroom photo.
+### Step 6: End the Lesson, Feedback & Excel Export (Features 1 & 3)
+1. At the bottom of the attendance card, enter the final physical headcount and click **"סיים שיעור ושלח משוב"** (`POST /api/sessions/{session_id}/close`). This ends check-in, closes the open poll and opens the exit ticket on every phone, so click it at the end of the lesson.
+2. Under **"משוב ומגמות"**, watch the answers arrive and click **"צור תדריך הכנה לשיעור הבא (AI)"**.
+3. Click **"ייצוא CSV ל-Moodle"** (`GET /api/sessions/{session_id}/export?format=csv`) for a file that Moodle imports, or **"ייצוא Excel"** to generate and download a formatted Excel (`XLSX`) spreadsheet containing the full attendance roster, statuses, verification levels, and the uploaded classroom photo.
 
 ### Step 7: GitHub Homework Comparison (Feature 5)
 1. At the bottom of the dashboard, upload a `.csv` of student GitHub links using **"העלה קובץ קישורים"**.

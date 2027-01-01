@@ -22,6 +22,14 @@ class StaleQrError(DomainError):
     """נזרקת במצב מחמיר כאשר קוד ה-QR המתחלף פג, חסר או מזויף."""
 
 
+class RateLimitedError(DomainError):
+    """נזרקת כאשר אותו סטודנט חוזר על פעולה מוקדם מדי."""
+
+    def __init__(self, message: str, retry_after_s: int):
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
+
+
 class ResourceNotFoundError(DomainError):
     """נזרקת כאשר ישות מבוקשת לא נמצאה, או שאינה שייכת למרצה המבקש."""
 

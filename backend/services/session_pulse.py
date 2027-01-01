@@ -4,6 +4,7 @@ import logging
 from models.exceptions import ExternalServiceError, ResourceNotFoundError
 from services.anti_cheat_service import AntiCheatService
 from services.attendance_service import AttendanceService
+from services.confusion_pulse_service import ConfusionPulseService
 from services.realtime_hub import RealtimeHub
 
 logger = logging.getLogger(__name__)
@@ -14,12 +15,19 @@ WAKE_MARGIN_S = 0.02  # הטיימר עלול להתעורר מעט לפני ה�
 class SessionPulse:
     """
     הדופק של שיעור שמרצה צופה בו: בכל החלפה של קוד ה-QR שולח את הטוקן החדש,
-    ובודק אותות שתלויים בזמן (מי שנעלם ולא חזר). רץ רק כל עוד יש מרצה מחובר.
+    ובודק מה שתלוי בזמן (מי שנעלם ולא חזר, ובלבול שדעך). רץ רק כל עוד יש מרצה מחובר.
     """
 
-    def __init__(self, attendance: AttendanceService, anti_cheat: AntiCheatService, hub: RealtimeHub):
+    def __init__(
+        self,
+        attendance: AttendanceService,
+        anti_cheat: AntiCheatService,
+        confusion: ConfusionPulseService,
+        hub: RealtimeHub,
+    ):
         self._attendance = attendance
         self._anti_cheat = anti_cheat
+        self._confusion = confusion
         self._hub = hub
         self._tasks: dict[str, asyncio.Task] = {}
 
@@ -58,3 +66,5 @@ class SessionPulse:
         token = self._anti_cheat.rolling_token(live)
         if token:
             self._hub.publish(channel, {"type": "qr_token", **token})
+        async with live.lock:
+            self._confusion.publish_changes(live)

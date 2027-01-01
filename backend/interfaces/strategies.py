@@ -43,6 +43,16 @@ class ISimilarityStrategy(ABC):
         pass
 
 
+class IBriefStrategy(ABC):
+    """חוזה ליצירת תדריך הכנה לשיעור הבא מתוך נתוני השיעור (ראה FeedbackService.summary)."""
+
+    source: str
+
+    @abstractmethod
+    def generate(self, evidence: dict) -> dict:
+        """מחזיר headline, findings ו-recommendations, או זורק ExternalServiceError."""
+
+
 class IAntiCheatSignalStrategy(ABC):
     """
     אות אחד במנוע האמון. כל אסטרטגיה בוחנת את השיעור כולו, כי רוב האותות הם יחסיים

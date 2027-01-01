@@ -12,13 +12,14 @@ from models.anti_cheat import RequestOrigin
 from models.domain import (
     AttendanceRecord, ClassSession, Course, Enrollment, SessionStatus, VerificationLevel,
 )
+from models.engagement import CUSTOM_POLL, FEEDBACK_WINDOW_S, MARKABLE_POLLS, POLL_TEMPLATES
 from models.exceptions import (
     ConflictError, ExternalServiceError, InvalidCredentialsError, ResourceNotFoundError,
     SessionClosedError, ValidationError,
 )
 from repositories.query import equals, new_record_id, stable_record_id
 from services.anti_cheat_service import AntiCheatService
-from services.live_session import LiveSession, utc_now
+from services.live_session import LiveSession, checkin_seconds, utc_now
 from services.realtime_hub import RealtimeHub
 from services.write_queue import WriteQueue
 
@@ -119,7 +120,9 @@ class AttendanceService:
                 return self._closed_summary(live)
             # מרגע זה אין רישומים חדשים, ולכן ה-flush מכסה את כולם
             live.session.status = SessionStatus.CLOSED.value
+            self._close_active_poll(live)
             self.anti_cheat.refresh(live)
+            confusion = live.confusion.summary(self.anti_cheat.clock(), len(live.records))
 
         if final_headcount is None:
             # סגירה בלי מספר אינה מבטלת ספירה שכבר נעשתה מהתמונה
@@ -128,6 +131,8 @@ class AttendanceService:
             "status": SessionStatus.CLOSED.value,
             "final_headcount": final_headcount,
             "closed_at": utc_now(),
+            "confusion_timeline": confusion,
+            "checkin_seconds": checkin_seconds(list(live.records.values())),
         }
         try:
             await self.writes.flush()
@@ -135,12 +140,15 @@ class AttendanceService:
         except BaseException:
             live.session.status = SessionStatus.OPEN.value  # המרצה יוכל לנסות לסגור שוב
             raise
-        live.session.final_headcount = changes["final_headcount"]
-        live.session.closed_at = changes["closed_at"]
+        for name, value in changes.items():
+            setattr(live.session, name, value)
         await self.headcount_changed(session_id)
 
         self.hub.publish(self.hub.lecturer_channel(session_id), {"type": "session_closed"})
         self.hub.publish(self.hub.student_channel(session_id), {"type": "session_closed"})
+        self.hub.publish(
+            self.hub.student_channel(session_id), {"type": "session_closed_feedback", "closes_in_s": FEEDBACK_WINDOW_S}
+        )
         return self._closed_summary(live)
 
     def _closed_summary(self, live: LiveSession) -> dict:
@@ -213,8 +221,9 @@ class AttendanceService:
         live.messages = [_message_view(m) for m in self.repo.get_records("messages", in_session, "created")]
         for vote in self.repo.get_records("poll_votes", in_session):
             live.votes.setdefault(vote["poll_id"], {})[vote["student_id"]] = _vote_view(vote)
-        active = self.repo.get_records("polls", equals(session_id=session_id, status="active"), "-created")
-        live.active_poll = _poll_view(active[0]) if active else None
+        for poll in self.repo.get_records("polls", in_session, "created"):
+            live.polls[poll["id"]] = _poll_state(poll, live.session.is_open)
+        live.exit_tickets = {t["voter_hash"]: ticket_view(t) for t in self.repo.get_records("exit_tickets", in_session)}
         live.device_history = self._load_device_history(course["id"], session_id)
         live.challenges = [
             history_view(c) for c in self.repo.get_records("challenges", in_session, "started_at")
@@ -319,12 +328,13 @@ class AttendanceService:
         live = await self.live(session_id)
         rows = [live.attendance_row(student_id) for student_id in live.roster]
         rows.sort(key=lambda row: row["student_name"])
+        latest_poll = next(reversed(live.polls), None)
         return {
             "session": live.session.to_dict(),
             "metrics": live.metrics(),
             "students": rows,
             "messages": live.messages,
-            "poll": live.active_poll,
+            "poll": live.poll_report(latest_poll) if latest_poll else None,
             "rolling_qr": self.anti_cheat.rolling_token(live),
         }
 
@@ -411,27 +421,75 @@ class AttendanceService:
             )
             self._mark_active(live, record)
 
-    async def create_poll(self, session_id: str, question: str, options: list[str]) -> dict:
+    async def create_quick_poll(self, session_id: str, template_id: str) -> dict:
+        template = POLL_TEMPLATES.get(template_id)
+        if template is None:
+            raise ValidationError("תבנית הסקר אינה מוכרת.")
+        return await self.create_poll(
+            session_id, template.question, list(template.options), template.id, template.correct_answer
+        )
+
+    async def create_poll(
+        self, session_id: str, question: str, options: list[str], kind: str = CUSTOM_POLL, correct_answer: str = ""
+    ) -> dict:
+        """פותח סקר ודוחף אותו מיד לכל הטלפונים. סקר קודם שעדיין פתוח נסגר."""
         question = (question or "").strip()
         options = list(dict.fromkeys(o.strip() for o in options if o.strip()))
         if not question or not 2 <= len(options) <= MAX_POLL_OPTIONS:
             raise ValidationError(f"יש להזין שאלה, ובין 2 ל-{MAX_POLL_OPTIONS} אפשרויות שונות.")
         live = await self.live(session_id)
         async with live.lock:
-            if live.active_poll:
-                self.writes.update("polls", live.active_poll["id"], {"status": "closed"}, scope=session_id)
+            if not live.session.is_open:
+                raise SessionClosedError("השיעור הסתיים, ולא ניתן לפתוח בו סקר.")
+            self._close_active_poll(live)
             poll = {
                 "id": new_record_id(),
                 "session_id": session_id,
-                "course_id": live.course.id,
                 "question": question,
                 "options": options,
                 "status": "active",
+                "kind": kind,
+                "correct_answer": correct_answer,
+                "opened_at": utc_now(),
             }
-            live.active_poll = _poll_view(poll)
-            self.writes.create("polls", poll["id"], poll, scope=session_id)
-            self.hub.publish(self.hub.student_channel(session_id), {"type": "poll", "poll": live.active_poll})
-        return live.active_poll
+            live.polls[poll["id"]] = poll
+            self.writes.create("polls", poll["id"], {**poll, "course_id": live.course.id}, scope=session_id)
+            report = live.poll_report(poll["id"])
+            self.hub.publish(self.hub.student_channel(session_id), {"type": "poll_opened", "poll": live.active_poll})
+            self.hub.publish(self.hub.lecturer_channel(session_id), {"type": "poll_opened", "poll": report})
+        return report
+
+    async def close_poll(self, session_id: str, poll_id: str, correct_answer: str = "") -> dict:
+        """סוגר סקר, ואפשר גם לסמן את התשובה הנכונה. פעולה חוזרת אינה מזיקה."""
+        live = await self.live(session_id)
+        async with live.lock:
+            poll = live.polls.get(poll_id)
+            if poll is None:
+                raise ResourceNotFoundError("הסקר לא נמצא.")
+            if correct_answer:
+                if poll["kind"] not in MARKABLE_POLLS or correct_answer not in poll["options"]:
+                    raise ValidationError("לא ניתן לסמן את התשובה הזו כנכונה.")
+                poll["correct_answer"] = correct_answer
+                self.writes.update("polls", poll_id, {"correct_answer": correct_answer}, scope=session_id)
+            if poll["status"] == "active":
+                self._close_active_poll(live)
+            elif correct_answer:
+                self._publish_poll_closed(live, poll_id)
+            return live.poll_report(poll_id)
+
+    def _close_active_poll(self, live: LiveSession) -> None:
+        active = live.active_poll
+        if active is None:
+            return
+        live.polls[active["id"]]["status"] = "closed"
+        self.writes.update("polls", active["id"], {"status": "closed"}, scope=live.session.id)
+        self.hub.publish(self.hub.student_channel(live.session.id), {"type": "poll_closed", "poll_id": active["id"]})
+        self._publish_poll_closed(live, active["id"])
+
+    def _publish_poll_closed(self, live: LiveSession, poll_id: str) -> None:
+        self.hub.publish(
+            self.hub.lecturer_channel(live.session.id), {"type": "poll_closed", "poll": live.poll_report(poll_id)}
+        )
 
     async def active_poll(self, session_id: str) -> dict | None:
         return (await self.live(session_id)).active_poll
@@ -461,9 +519,12 @@ class AttendanceService:
             self.writes.create(
                 "poll_votes", stable_record_id("poll_votes", poll_id, student_id), vote, scope=session_id
             )
+            report = live.poll_report(poll_id)
+            self.hub.publish(self.hub.lecturer_channel(session_id), {"type": "poll_updated", "poll": report})
+            # הסטודנטים רואים רק כמה ענו: התפלגות גלויה הייתה משפיעה על מי שעוד לא הצביע
             self.hub.publish(
-                self.hub.lecturer_channel(session_id),
-                {"type": "vote", "poll_id": poll_id, "vote": votes[student_id]},
+                self.hub.student_channel(session_id),
+                {"type": "poll_updated", "poll_id": poll_id, "total": report["total"]},
             )
             self._mark_active(live, record)
         return True
@@ -473,7 +534,7 @@ class AttendanceService:
 
     async def session_id_of_poll(self, poll_id: str) -> str:
         for live in self._live.values():
-            if poll_id in live.votes or (live.active_poll or {}).get("id") == poll_id:
+            if poll_id in live.polls:
                 return live.session.id
         poll = await asyncio.to_thread(self.repo.get_record, "polls", poll_id)
         if not poll:
@@ -499,7 +560,8 @@ class AttendanceService:
                 "attendance", record.id, {"verification_level": record.verification_level}, scope=live.session.id
             )
             self._publish_attendance(live, record)
-        self.anti_cheat.refresh(live)  # השתתפות מחזירה אמון
+        if self.anti_cheat.refresh(live):  # השתתפות מחזירה אמון
+            self.anti_cheat.publish_trust_panel(live)
 
     # ==========================================
     # בקרת נוכחות: ספירת ראשים מתמונה + דרגות חשד
@@ -576,6 +638,16 @@ def _vote_view(vote: dict) -> dict:
     return {k: vote.get(k, "") for k in ("student_id", "student_name", "answer")}
 
 
+def ticket_view(ticket: dict) -> dict:
+    """משוב בלי voter_hash, כדי שלא יוכל להישלח למרצה בטעות."""
+    return {
+        "clarity_rating": ticket["clarity_rating"],
+        "pace_rating": ticket["pace_rating"],
+        "tags": ticket.get("tags") or [],
+        "comment": ticket.get("comment") or "",
+    }
+
+
 def history_view(challenge: dict) -> dict:
     """אתגר שהסתיים, בלי השדות הפנימיים של מסד הנתונים."""
     return {
@@ -583,5 +655,12 @@ def history_view(challenge: dict) -> dict:
     }
 
 
-def _poll_view(poll: dict) -> dict:
-    return {k: poll[k] for k in ("id", "session_id", "question", "options")}
+def _poll_state(poll: dict, session_is_open: bool) -> dict:
+    """סקר ממסד הנתונים. לסקרים ישנים אין סוג ושעת פתיחה, ובשיעור סגור אין סקר פתוח."""
+    return {
+        **{k: poll[k] for k in ("id", "session_id", "question", "options")},
+        "status": poll["status"] if session_is_open else "closed",
+        "kind": poll.get("kind") or CUSTOM_POLL,
+        "correct_answer": poll.get("correct_answer") or "",
+        "opened_at": poll.get("opened_at") or "",
+    }

@@ -4,6 +4,7 @@ import time
 
 import requests
 
+from models.engagement import MAX_COMMENT_LENGTH
 from models.exceptions import ExternalServiceError
 from repositories.pocketbase_repo import PocketBaseRepository
 
@@ -73,6 +74,8 @@ COLLECTIONS: dict[str, list[dict]] = {
         _number("final_headcount"),
         _date("opened_at"),
         _date("closed_at"),
+        _json("confusion_timeline"),
+        _number("checkin_seconds"),
     ],
     "attendance": [
         _text("session_id", required=True),
@@ -111,6 +114,9 @@ COLLECTIONS: dict[str, list[dict]] = {
         _text("question", required=True),
         _json("options", required=True),
         _text("status", required=True),
+        _text("kind"),
+        _text("correct_answer"),
+        _date("opened_at"),
     ],
     "poll_votes": [
         _text("poll_id", required=True),
@@ -119,6 +125,20 @@ COLLECTIONS: dict[str, list[dict]] = {
         _text("student_id", required=True),
         _text("student_name"),
         _text("answer", required=True),
+    ],
+    "exit_tickets": [
+        _text("session_id", required=True),
+        _text("course_id", required=True),
+        {**_number("clarity_rating"), "onlyInt": True, "min": 1, "max": 5},
+        _text("pace_rating", required=True),
+        _json("tags"),
+        _text("comment", max_length=MAX_COMMENT_LENGTH),
+        _text("voter_hash", required=True),
+    ],
+    "session_briefs": [
+        _text("session_id", required=True),
+        _text("course_id", required=True),
+        _json("content", required=True),
     ],
     "summaries": [
         _text("session_id", required=True),
@@ -154,6 +174,12 @@ INDEXES: dict[str, list[str]] = {
     "messages": ["CREATE INDEX `idx_messages_session` ON `messages` (`session_id`)"],
     "polls": ["CREATE INDEX `idx_polls_session` ON `polls` (`session_id`)"],
     "poll_votes": ["CREATE INDEX `idx_poll_votes_session` ON `poll_votes` (`session_id`)"],
+    "exit_tickets": [
+        "CREATE UNIQUE INDEX `idx_exit_tickets_voter` ON `exit_tickets` (`voter_hash`)",
+        "CREATE INDEX `idx_exit_tickets_session` ON `exit_tickets` (`session_id`)",
+        "CREATE INDEX `idx_exit_tickets_course` ON `exit_tickets` (`course_id`)",
+    ],
+    "session_briefs": ["CREATE UNIQUE INDEX `idx_session_briefs_session` ON `session_briefs` (`session_id`)"],
     "repos": ["CREATE INDEX `idx_repos_course` ON `repos` (`course_id`)"],
 }
 

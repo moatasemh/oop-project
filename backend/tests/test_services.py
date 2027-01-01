@@ -92,7 +92,7 @@ async def test_lecturer_events_are_not_sent_to_students(service, course, add_stu
         await service.send_message(session.id, student.id, "שאלה?")
         await service.create_poll(session.id, "ברור?", ["כן", "לא"])
         assert [lecturer.get_nowait()["type"] for _ in range(3)] == ["attendance", "message", "attendance"]
-        assert students.get_nowait()["type"] == "poll"
+        assert students.get_nowait()["type"] == "poll_opened"
         assert students.empty()
     assert not hub._channels
 

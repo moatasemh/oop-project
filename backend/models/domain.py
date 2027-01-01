@@ -100,6 +100,8 @@ class ClassSession(Entity):
     final_headcount: int = 0
     opened_at: str = ""
     closed_at: str = ""
+    confusion_timeline: dict = field(default_factory=dict)  # נשמר בסגירת השיעור. ראה ConfusionLog.summary
+    checkin_seconds: float = 0  # נשמר בסגירת השיעור. ראה checkin_seconds ב-live_session
 
     @property
     def is_open(self) -> bool:

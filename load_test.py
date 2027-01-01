@@ -27,6 +27,7 @@ class DemoClass:
         course_id = self.api("GET", "/api/courses")["courses"][0]["id"]
         self.students = self.api("GET", f"/api/courses/{course_id}/roster")["students"]
         self.session = self.api("POST", f"/api/courses/{course_id}/sessions", data={"title": title})
+        self.passes: dict[str, str] = {}  # מזהה סטודנט -> אישור הכניסה החתום שלו
 
     def api(self, method: str, path: str, **kwargs) -> dict:
         res = requests.request(method, f"{BASE_URL}{path}", headers=self.headers, timeout=60, **kwargs)
@@ -42,6 +43,8 @@ class DemoClass:
             "student_id": student["id"],
         })
         elapsed = (time.perf_counter() - started) * 1000
+        if res.ok and res.json()["student_token"]:
+            self.passes[student["id"]] = res.json()["student_token"]
         return (res.json()["status"] if res.ok else f"HTTP {res.status_code}"), elapsed
 
     def view(self) -> dict:

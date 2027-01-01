@@ -16,8 +16,8 @@ from factory import SystemFactory
 from models.anti_cheat import RequestOrigin
 from models.domain import ClassSession, Course, Lecturer
 from models.exceptions import (
-    ConflictError, DomainError, ExternalServiceError, InvalidCredentialsError, ResourceNotFoundError,
-    StaleQrError,
+    ConflictError, DomainError, ExternalServiceError, InvalidCredentialsError, RateLimitedError,
+    ResourceNotFoundError, StaleQrError,
 )
 from settings import FRONTEND_DIR
 
@@ -65,15 +65,17 @@ async def add_security_headers(request: Request, call_next):
 
 @app.exception_handler(DomainError)
 async def domain_exception_handler(request: Request, exc: DomainError):
-    status_code = 400
+    status_code, headers = 400, None
     if isinstance(exc, InvalidCredentialsError): status_code = 401
     elif isinstance(exc, StaleQrError): status_code = 403
     elif isinstance(exc, ResourceNotFoundError): status_code = 404
     elif isinstance(exc, ConflictError): status_code = 409
+    elif isinstance(exc, RateLimitedError):
+        status_code, headers = 429, {"Retry-After": str(exc.retry_after_s)}
     elif isinstance(exc, ExternalServiceError):
         status_code = 502
         logger.error("%s %s failed", request.method, request.url.path, exc_info=exc)
-    return JSONResponse(status_code=status_code, content={"detail": str(exc)})
+    return JSONResponse(status_code=status_code, content={"detail": str(exc)}, headers=headers)
 
 
 # ==========================================
@@ -217,6 +219,11 @@ async def list_sessions(course: OwnedCourse, facade: Facade):
     return {"sessions": await facade.list_sessions(course)}
 
 
+@app.get("/api/courses/{course_id}/trends")
+async def course_trends(course: OwnedCourse, facade: Facade):
+    return await facade.course_trends(course)
+
+
 @app.post("/api/courses/{course_id}/review-homework")
 async def review_homework(course: OwnedCourse, facade: Facade, file: UploadFile = File(...)):
     return await facade.review_homework(course, await file.read())
@@ -292,9 +299,38 @@ async def create_poll(session: OwnedSession, facade: Facade, question: str = For
     return await facade.create_poll(session.id, question, options.split(","))
 
 
+class QuickPollBody(BaseModel):
+    template: str
+
+
+@app.post("/api/sessions/{session_id}/polls/quick", status_code=201)
+async def create_quick_poll(body: QuickPollBody, session: OwnedSession, facade: Facade):
+    return await facade.create_quick_poll(session.id, body.template)
+
+
+@app.post("/api/sessions/{session_id}/polls/{poll_id}/close")
+async def close_poll(poll_id: str, session: OwnedSession, facade: Facade, correct_answer: str = Form("")):
+    return await facade.close_poll(session.id, poll_id, correct_answer)
+
+
 @app.get("/api/polls/{poll_id}/results")
 async def get_poll_results(poll_id: str, lecturer: CurrentLecturer, facade: Facade):
     return {"results": await facade.get_poll_results(lecturer.id, poll_id)}
+
+
+@app.get("/api/sessions/{session_id}/feedback/summary")
+async def feedback_summary(session: OwnedSession, facade: Facade):
+    return await facade.feedback_summary(session.id)
+
+
+@app.post("/api/sessions/{session_id}/brief")
+async def generate_brief(session: OwnedSession, facade: Facade):
+    return await facade.generate_brief(session)
+
+
+@app.get("/api/sessions/{session_id}/brief")
+async def get_brief(session: OwnedSession, facade: Facade):
+    return await facade.get_brief(session.id)
 
 
 @app.post("/api/sessions/{session_id}/summarize")
@@ -319,6 +355,10 @@ def get_public_url(lecturer: CurrentLecturer, facade: Facade):
 # ==========================================
 # סטודנטים (ציבורי, ללא התחברות)
 # ==========================================
+@app.get("/api/stats/public")
+async def public_stats(facade: Facade): return await facade.public_stats()
+
+
 @app.get("/api/sessions/active")
 async def get_active_session(facade: Facade, session_id: str = "", course_id: str = ""):
     return {"session": await facade.get_public_session(session_id, course_id)}
@@ -377,9 +417,10 @@ async def respond_to_challenge(
 
 @app.post("/api/messages")
 async def post_message(
-    facade: Facade, session_id: str = Form(...), student_id: str = Form(...), text: str = Form(...)
+    facade: Facade, session_id: str = Form(...), text: str = Form(...), student_token: str = Form("")
 ):
-    return await facade.send_student_message(session_id, student_id, text)
+    # בקשה בלי אישור כניסה, למשל עם student_id בלבד, נדחית ב-401 בתוך ה-Facade
+    return await facade.send_student_message(session_id, student_token, text)
 
 
 @app.get("/api/polls/active")
@@ -392,10 +433,28 @@ async def vote(
     facade: Facade,
     session_id: str = Form(...),
     poll_id: str = Form(...),
-    student_id: str = Form(...),
+    student_token: str = Form(...),
     answer: str = Form(...),
 ):
-    return await facade.vote_in_poll(session_id, poll_id, student_id, answer)
+    return await facade.vote_in_poll(session_id, poll_id, student_token, answer)
+
+
+@app.post("/api/sessions/{session_id}/pulse")
+async def press_confusion_pulse(session_id: str, facade: Facade, student_token: str = Form(...)):
+    return await facade.press_confusion_pulse(session_id, student_token)
+
+
+class FeedbackBody(BaseModel):
+    student_token: str
+    clarity_rating: int
+    pace_rating: str
+    tags: list[str] = []
+    comment: str = ""
+
+
+@app.post("/api/sessions/{session_id}/feedback")
+async def submit_feedback(session_id: str, body: FeedbackBody, facade: Facade):
+    return await facade.submit_feedback(session_id, **body.model_dump())
 
 
 @app.get("/api/student/repos/compare")

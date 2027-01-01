@@ -418,7 +418,7 @@ async def test_ghost_loses_trust_and_returning_or_voting_restores_it(make_class)
 
     await room.set_visible("st0", True)
     poll = await room.facade.create_poll(room.id, "ברור?", ["כן", "לא"])
-    await room.facade.vote_in_poll(room.id, poll["id"], "st1", "כן")
+    await room.facade.vote_in_poll(room.id, poll["id"], room.tokens["st1"], "כן")
     assert await room.evidence("st0") == [] and (await room.record("st0")).trust_score == 100
     assert await room.evidence("st1") == ["POLL_PARTICIPATION"] and (await room.record("st1")).trust_score == 100
 
@@ -430,10 +430,10 @@ async def test_participation_credit_is_given_once_and_restores_exactly_25_and_10
     await room.connect("st0")
     for question in ("א?", "ב?"):
         poll = await room.facade.create_poll(room.id, question, ["כן", "לא"])
-        await room.facade.vote_in_poll(room.id, poll["id"], "st0", "כן")
+        await room.facade.vote_in_poll(room.id, poll["id"], room.tokens["st0"], "כן")
         assert (await room.record("st0")).trust_score == 55 + 25
     for _ in range(5):
-        await room.facade.send_student_message(room.id, "st0", "שאלה")
+        await room.facade.send_student_message(room.id, room.tokens["st0"], "שאלה")
     assert (await room.record("st0")).trust_score == 55 + 25 + 10
 
 
@@ -560,7 +560,7 @@ async def test_failure_is_deducted_from_the_visible_score_not_from_banked_credit
     room = await make_class(1)
     await room.check_in("st0")
     poll = await room.facade.create_poll(room.id, "ברור?", ["כן", "לא"])
-    await room.facade.vote_in_poll(room.id, poll["id"], "st0", "כן")
+    await room.facade.vote_in_poll(room.id, poll["id"], room.tokens["st0"], "כן")
     await room.expire(await room.facade.start_challenge(room.id, "all", 7))
     assert (await room.record("st0")).trust_score == 60
 
@@ -659,7 +659,7 @@ def test_trust_flow_over_http_and_websockets(client, alice):
         assert suspect.receive_json() == {
             "type": "challenge_result", "challenge_id": prompt["challenge_id"], "result": "passed"}
         alice.post(f"/api/sessions/{sid}/polls", data={"question": "?", "options": "a,b"})
-        assert trusted.receive_json()["type"] == "poll"  # האתגר מעולם לא הגיע לסטודנט האמין
+        assert trusted.receive_json()["type"] == "poll_opened"  # האתגר מעולם לא הגיע לסטודנט האמין
 
     audit = alice.get(f"/api/sessions/{sid}/audit").json()
     assert audit["trust_distribution"]["verified_live"] == 1 and audit["suspects"] == []
@@ -725,9 +725,9 @@ async def simulate_red_team(room, rng):
     for student in legit:
         if student not in does_not_vote:
             await room.set_visible(student, True)
-            await room.facade.vote_in_poll(room.id, poll["id"], student, rng.choice("אב"))
+            await room.facade.vote_in_poll(room.id, poll["id"], room.tokens[student], rng.choice("אב"))
     for student in remote[:2]:  # גם רמאי מהבית יכול להצביע
-        await room.facade.vote_in_poll(room.id, poll["id"], student, "א")
+        await room.facade.vote_in_poll(room.id, poll["id"], room.tokens[student], "א")
 
     await room.count_heads(40)
     before = await untrusted(room)

@@ -47,14 +47,11 @@ $('session-mode').addEventListener('change', async e => {
   const select = e.target;
   select.disabled = true;
   try {
-    const updated = await apiJson(`/api/courses/${course.id}`, { method: 'PATCH', json: { anti_cheat_mode: select.value } });
-    courses = courses.map(c => (c.id === updated.id ? updated : c));
-    course = updated;
+    replaceCourse(await apiJson(`/api/courses/${course.id}`, { method: 'PATCH', json: { anti_cheat_mode: select.value } }));
   } catch (err) { notify(err.message, 'bad'); }
   finally {
     select.disabled = false;
     select.value = course.anti_cheat_mode;
-    drawQr();
   }
 });
 
@@ -185,6 +182,13 @@ $('overlay-close').addEventListener('click', closeOverlay);
 function handleTrustEvent(event) {
   switch (event.type) {
     case 'qr_token': setQrToken(event); return true;
+    case 'trust_panel':  // סטודנט השתתף: הפאנל מגיע מוכן, ואין צורך לטעון אותו שוב
+      if (!audit) return true;
+      clearTimeout(auditTimer);
+      auditTimer = null;
+      audit = { ...audit, ...event };
+      renderAudit();
+      return true;
     case 'audit_alert': renderHeadcount(event); scheduleAudit(0); return true;
     case 'challenge_started': openOverlay(event); return true;
     case 'challenge_progress':

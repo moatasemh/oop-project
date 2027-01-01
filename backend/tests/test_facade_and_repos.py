@@ -1,3 +1,4 @@
+from inspect import signature
 from unittest.mock import MagicMock, mock_open, patch
 
 import pytest
@@ -71,6 +72,6 @@ def test_facade_tunnel_url():
         "Info: Requesting new quick Tunnel...\nhttps://old-tunnel.trycloudflare.com\n"
         "Info: Requesting new quick Tunnel...\nhttps://test-tunnel.trycloudflare.com\n"
     )
-    facade = SmartClassFacade(*[MagicMock()] * 12)
+    facade = SmartClassFacade(*[MagicMock() for _ in signature(SmartClassFacade).parameters])
     with patch('facade.os.path.exists', return_value=True), patch('facade.open', mock_open(read_data=log)):
         assert facade.get_public_tunnel_url() == "https://test-tunnel.trycloudflare.com"
